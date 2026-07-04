@@ -1,8 +1,14 @@
 package com.example.kursovikkmp.main.container
 
+import androidx.lifecycle.viewModelScope
+import com.example.kursovikkmp.auth.domain.AuthService
 import com.example.kursovikkmp.mvvm.BaseViewModel
+import com.example.kursovikkmp.navigation.NavigationAction
+import kotlinx.coroutines.launch
 
-class ProfileViewModel : BaseViewModel<ProfileUiEvent, ProfileState>(ProfileState()) {
+class ProfileViewModel(
+    private val authService: AuthService,
+) : BaseViewModel<ProfileUiEvent, ProfileState>(ProfileState()) {
     private var onContainerUiEvent: (MainContainerUiEvent) -> Unit = {}
 
     fun bind(
@@ -19,7 +25,12 @@ class ProfileViewModel : BaseViewModel<ProfileUiEvent, ProfileState>(ProfileStat
         when (event) {
             ProfileUiEvent.OnEditProfileClicked -> onContainerUiEvent(MainContainerUiEvent.OnEditProfileClicked)
             ProfileUiEvent.OnOrderHistoryClicked -> onContainerUiEvent(MainContainerUiEvent.OnOrderHistoryClicked)
-            ProfileUiEvent.OnLogoutClicked -> Unit
+            ProfileUiEvent.OnLogoutClicked -> {
+                viewModelScope.launch {
+                    authService.logout()
+                    replaceRoot(NavigationAction.NavigateToLogin)
+                }
+            }
         }
     }
 

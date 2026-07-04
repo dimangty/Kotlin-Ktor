@@ -23,6 +23,7 @@ kotlin {
             implementation(project(":core:navigation"))
             implementation(project(":core:uikit"))
             implementation(project(":core:remoteresult"))
+            implementation(project(":feature:auth:auth-domain"))
             implementation(project(":feature:auth:auth-ui"))
             implementation(project(":feature:home:home-data"))
             implementation(project(":feature:home:home-domain"))

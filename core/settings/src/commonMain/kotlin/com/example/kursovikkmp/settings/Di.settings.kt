@@ -1,6 +1,5 @@
 package com.example.kursovikkmp.settings
 
-import org.koin.dsl.module
+import org.koin.core.module.Module
 
-val moduleSettings = module {
-}
+expect val moduleSettings: Module

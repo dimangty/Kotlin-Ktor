@@ -1,6 +1,5 @@
 package com.example.kursovikkmp.settings
 
-import com.russhwolf.settings.ExperimentalSettingsApi
 import com.russhwolf.settings.Settings
 
 class AppSettings(settings: Settings) {
@@ -12,5 +11,9 @@ class AppSettings(settings: Settings) {
 
     fun putString(key: String, value: String) {
         settings.putString(key, value)
+    }
+
+    fun remove(key: String) {
+        settings.remove(key)
     }
 }

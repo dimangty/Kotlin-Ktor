@@ -17,6 +17,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(project(":core:common"))
+            implementation(project(":core:settings"))
             implementation(project(":feature:auth:auth-domain"))
             implementation(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)

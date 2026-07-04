@@ -16,6 +16,9 @@ kotlin {
         it.binaries.framework { baseName = "settings"; isStatic = true }
     }
     sourceSets {
+        androidMain.dependencies {
+            implementation(libs.koin.android)
+        }
         commonMain.dependencies {
             implementation(libs.multiplatform.settings)
             implementation(libs.koin.core)

@@ -14,6 +14,7 @@ sealed class AuthError : Throwable() {
 }
 
 interface AuthService {
+    fun hasConfiguredPin(): Boolean
     suspend fun login(email: String, password: String): Result<Unit>
     suspend fun signUp(data: SignUpData): Result<Unit>
     suspend fun createPin(pin: String): Result<Unit>

@@ -15,6 +15,7 @@ import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDe
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.example.kursovikkmp.auth.domain.AuthService
 import com.example.kursovikkmp.mvvm.BaseActivityScreen
 import com.example.kursovikkmp.navigation.NavigationAction
 import com.example.kursovikkmp.navigation.RoutesSerializationConfig
@@ -29,9 +30,15 @@ import org.koin.core.parameter.parametersOf
 @OptIn(KoinExperimentalAPI::class)
 @Composable
 fun MainView() {
+    val authService = koinInject<AuthService>()
+    val startDestination = if (authService.hasConfiguredPin()) {
+        NavigationAction.NavigateToPinLogin
+    } else {
+        NavigationAction.NavigateToLogin
+    }
     val backstack = rememberNavBackStack(
         RoutesSerializationConfig,
-        NavigationAction.NavigateToLogin
+        startDestination,
     )
     val coroutineScope = rememberCoroutineScope()
     val appNavigator = koinInject<AppNavigator> { parametersOf(backstack, coroutineScope) }
