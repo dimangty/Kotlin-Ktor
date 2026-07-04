@@ -100,7 +100,7 @@ class MainContainerViewModel(
                 } else {
                     buildState(
                         copy(
-                            checkoutStatusMessage = "Заказ #${order.number} создан, оплата подтверждена",
+                            checkoutStatusMessage = "Заказ #${order.number} создан. Оплата ожидает подтверждения.",
                         ),
                     )
                 }
@@ -131,6 +131,9 @@ class MainContainerViewModel(
             MainContainerUiEvent.OnDevicesBackClicked -> updateStateSuspend {
                 buildState(copy(isDevicesOpen = false))
             }
+            MainContainerUiEvent.OnChangePinClicked -> {
+                navigate(com.example.kursovikkmp.navigation.NavigationAction.NavigateToChangePin)
+            }
             is MainContainerUiEvent.OnDeviceRevokeClicked -> updateStateSuspend {
                 authService.revokePinDevice(event.deviceId)
                 buildState(this)
@@ -155,6 +158,11 @@ class MainContainerViewModel(
                         isEditingProfile = false,
                     ),
                 )
+            }
+            MainContainerUiEvent.OnLogoutClicked -> updateStateSuspend {
+                authService.logout()
+                replaceRoot(com.example.kursovikkmp.navigation.NavigationAction.NavigateToLogin)
+                buildState(MainContainerState())
             }
         }
     }
@@ -314,6 +322,7 @@ class MainContainerViewModel(
             profileLogoutButtonState = EpsButtonState(
                 text = "Выйти из аккаунта",
                 type = EpsButtonType.Secondary,
+                onClick = { onUiEvent(MainContainerUiEvent.OnLogoutClicked) },
             ),
             orderHistoryButtonState = EpsButtonState(
                 text = "Мои заказы",
@@ -334,6 +343,13 @@ class MainContainerViewModel(
             devices = devices,
             emptyDevicesCardState = EpsCardState(),
             profileActionCardState = EpsCardState(),
+            changePinActionCardState = EpsCardState(
+                onClick = { onUiEvent(MainContainerUiEvent.OnChangePinClicked) },
+            ),
+            devicesActionCardState = EpsCardState(
+                onClick = { onUiEvent(MainContainerUiEvent.OnDevicesClicked) },
+            ),
+            notificationsActionCardState = EpsCardState(),
             orderCardState = EpsCardState(),
             editBackButtonState = EpsButtonState(
                 text = "Назад",
@@ -379,6 +395,7 @@ class MainContainerViewModel(
             stock = stock,
             rating = rating,
             reviews = reviews,
+            imageUrl = imageUrl,
             imageState = EpsImagePlaceholderState(label = imageLabel, color = imageColor),
             cardState = EpsCardState(onClick = cardOnClick),
         )

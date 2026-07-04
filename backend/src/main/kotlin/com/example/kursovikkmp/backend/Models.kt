@@ -102,11 +102,14 @@ internal data class ProductDto(
 @Serializable
 internal data class ProductSummaryDto(
     val id: String,
+    val categoryId: String,
     val name: String,
+    val description: String,
     @Serializable(with = BigDecimalAsStringSerializer::class)
     val price: BigDecimal,
     @Serializable(with = BigDecimalAsStringSerializer::class)
     val discountPrice: BigDecimal?,
+    val stock: Int,
     val rating: Double,
     val imageUrls: List<String>,
 )
@@ -266,7 +269,7 @@ internal data class ProductRecord(
 ) {
     fun salePrice(): BigDecimal = discountPrice ?: price
     fun toDto() = ProductDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, isActive)
-    fun toSummaryDto() = ProductSummaryDto(id, name, price, discountPrice, rating, imageUrls)
+    fun toSummaryDto() = ProductSummaryDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls)
 }
 
 @Serializable

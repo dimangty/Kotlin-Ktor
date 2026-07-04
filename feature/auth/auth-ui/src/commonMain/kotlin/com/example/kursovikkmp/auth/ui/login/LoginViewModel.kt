@@ -46,7 +46,13 @@ class LoginViewModel(
                     showLoading()
                     val result = authService.login(state.email, state.password)
                     result.onSuccess {
-                        navigate(NavigationAction.NavigateToPin)
+                        replaceRoot(
+                            if (authService.shouldCreatePinAfterPasswordLogin()) {
+                                NavigationAction.NavigateToPin
+                            } else {
+                                NavigationAction.NavigateToMain
+                            },
+                        )
                     }.onFailure {
                         updateState {
                             buildState(

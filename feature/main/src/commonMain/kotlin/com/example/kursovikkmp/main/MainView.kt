@@ -33,6 +33,8 @@ fun MainView() {
     val authService = koinInject<AuthService>()
     val startDestination = if (authService.hasConfiguredPin()) {
         NavigationAction.NavigateToPinLogin
+    } else if (authService.hasSavedSession()) {
+        NavigationAction.NavigateToMain
     } else {
         NavigationAction.NavigateToLogin
     }

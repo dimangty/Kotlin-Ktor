@@ -23,19 +23,19 @@ internal class ShopStore(
     private var nextOrderNumber = 1042
 
     private val categories = listOf(
-        CategoryDto(electronicsId, "Electronics", null, "/icons/electronics.svg", 10),
-        CategoryDto(homeId, "Home", null, "/icons/home.svg", 20),
-        CategoryDto(sportId, "Sport", null, "/icons/sport.svg", 30),
-        CategoryDto(kidsId, "Kids", null, "/icons/kids.svg", 40),
-        CategoryDto(audioId, "Headphones", electronicsId, "/icons/headphones.svg", 10),
+        CategoryDto(electronicsId, "Электроника", null, "/icons/electronics.svg", 10),
+        CategoryDto(homeId, "Дом", null, "/icons/home.svg", 20),
+        CategoryDto(sportId, "Спорт", null, "/icons/sport.svg", 30),
+        CategoryDto(kidsId, "Дети", null, "/icons/kids.svg", 40),
+        CategoryDto(audioId, "Наушники", electronicsId, "/icons/headphones.svg", 10),
     )
 
     private val products = linkedMapOf(
         productHeadphonesId to ProductRecord(
             id = productHeadphonesId,
             categoryId = audioId,
-            name = "Wireless headphones",
-            description = "Noise cancellation, Bluetooth 5.3, USB-C and up to 32 hours of work.",
+            name = "Беспроводные наушники",
+            description = "Шумоподавление, Bluetooth 5.3, USB-C и до 32 часов работы.",
             price = BigDecimal("4990"),
             discountPrice = null,
             stock = 18,
@@ -47,8 +47,8 @@ internal class ShopStore(
         productBlenderId to ProductRecord(
             id = productBlenderId,
             categoryId = homeId,
-            name = "Kitchen blender",
-            description = "Glass bowl, 6 speeds and ice crush mode.",
+            name = "Кухонный блендер",
+            description = "Стеклянная чаша, 6 скоростей и режим колки льда.",
             price = BigDecimal("6490"),
             discountPrice = null,
             stock = 9,
@@ -60,8 +60,8 @@ internal class ShopStore(
         productWatchId to ProductRecord(
             id = productWatchId,
             categoryId = sportId,
-            name = "Fitness band",
-            description = "Heart rate, sleep, workouts and water protection.",
+            name = "Фитнес-браслет",
+            description = "Пульс, сон, тренировки и защита от воды.",
             price = BigDecimal("3990"),
             discountPrice = BigDecimal("3490"),
             stock = 24,
@@ -73,8 +73,8 @@ internal class ShopStore(
         productBackpackId to ProductRecord(
             id = productBackpackId,
             categoryId = kidsId,
-            name = "Kids backpack",
-            description = "Lightweight backpack with ergonomic back.",
+            name = "Детский рюкзак",
+            description = "Легкий рюкзак с эргономичной спинкой.",
             price = BigDecimal("2490"),
             discountPrice = null,
             stock = 31,
@@ -86,8 +86,8 @@ internal class ShopStore(
         productLampId to ProductRecord(
             id = productLampId,
             categoryId = homeId,
-            name = "Desk lamp",
-            description = "Warm and cold light, dimmer and compact base.",
+            name = "Настольная лампа",
+            description = "Теплый и холодный свет, диммер и компактное основание.",
             price = BigDecimal("1990"),
             discountPrice = null,
             stock = 45,
@@ -319,9 +319,10 @@ internal class ShopStore(
     }
 
     fun listProducts(categoryId: String?, page: Int, size: Int, sort: String?): PageResponse<ProductSummaryDto> = locked {
+        val categoryFilter = categoryId?.let(::categoryWithDescendants)
         val filtered = products.values
             .filter { it.isActive }
-            .filter { categoryId == null || it.categoryId == categoryId }
+            .filter { categoryFilter == null || it.categoryId in categoryFilter }
         val sorted = when (sort) {
             "price_asc" -> filtered.sortedBy { it.salePrice() }
             "price_desc" -> filtered.sortedByDescending { it.salePrice() }
@@ -344,7 +345,7 @@ internal class ShopStore(
         products.values
             .filter { it.isActive }
             .filter { normalized.isBlank() || it.name.lowercase().contains(normalized) || it.description.lowercase().contains(normalized) }
-            .filter { categoryId == null || it.categoryId == categoryId }
+            .filter { categoryId == null || it.categoryId in categoryWithDescendants(categoryId) }
             .filter { priceMin == null || it.salePrice() >= priceMin }
             .filter { priceMax == null || it.salePrice() <= priceMax }
             .sortedByDescending { it.rating }
@@ -673,6 +674,19 @@ internal class ShopStore(
             throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
         }
         return product
+    }
+
+    private fun categoryWithDescendants(categoryId: String): Set<String> {
+        val result = linkedSetOf(categoryId)
+        var changed = true
+        while (changed) {
+            changed = false
+            categories.filter { it.parentId in result && it.id !in result }.forEach {
+                result += it.id
+                changed = true
+            }
+        }
+        return result
     }
 
     private fun buildCart(userId: String): CartDto {

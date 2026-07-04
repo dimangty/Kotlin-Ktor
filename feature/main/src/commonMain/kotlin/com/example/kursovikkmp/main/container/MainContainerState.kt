@@ -73,6 +73,9 @@ data class MainContainerState(
     val devices: List<DeviceUiState> = emptyList(),
     val emptyDevicesCardState: EpsCardState = EpsCardState(),
     val profileActionCardState: EpsCardState = EpsCardState(),
+    val changePinActionCardState: EpsCardState = EpsCardState(),
+    val devicesActionCardState: EpsCardState = EpsCardState(),
+    val notificationsActionCardState: EpsCardState = EpsCardState(),
     val orderCardState: EpsCardState = EpsCardState(),
     val editBackButtonState: EpsButtonState = EpsButtonState(),
     val editNameTextFieldState: EpsTextFieldState = EpsTextFieldState(),
@@ -92,6 +95,7 @@ data class ProductUiState(
     val stock: Int,
     val rating: Double,
     val reviews: Int,
+    val imageUrl: String?,
     val imageState: EpsImagePlaceholderState,
     val cardState: EpsCardState,
 )

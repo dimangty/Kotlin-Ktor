@@ -20,6 +20,9 @@ class ProfileApi internal constructor(
     suspend fun createAddress(request: UpsertAddressRequest): RemoteResult<AddressDto> =
         postRequest.post(path = ApiRoute.ADDRESSES, body = request, requiresAuth = true)
 
+    suspend fun updateAddress(addressId: String, request: UpsertAddressRequest): RemoteResult<AddressDto> =
+        putRequest.put(path = "${ApiRoute.ADDRESSES}/$addressId", body = request, requiresAuth = true)
+
     suspend fun getAddresses(): RemoteResult<List<AddressDto>> =
         getRequest.get(path = ApiRoute.ADDRESSES, requiresAuth = true)
 

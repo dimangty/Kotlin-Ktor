@@ -53,7 +53,7 @@ class SignUpViewModel(
                     )
                     val result = authService.signUp(data)
                     result.onSuccess {
-                        navigate(NavigationAction.NavigateToPin)
+                        replaceRoot(NavigationAction.NavigateToPin)
                     }.onFailure {
                         updateState { buildState(copy(errorMessage = it.message)) }
                         showToast(it.message ?: getString(Res.string.sign_up_failed), isErrorToast = true)

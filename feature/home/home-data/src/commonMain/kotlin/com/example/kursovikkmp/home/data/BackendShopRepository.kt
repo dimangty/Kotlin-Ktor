@@ -35,14 +35,14 @@ class BackendShopRepository(
             shopApi.searchProducts(query = query, categoryId = categoryId)
         }
         return when (response) {
-            is RemoteResult.Success -> response.data.items.map { it.loadFullProduct() }
+            is RemoteResult.Success -> response.data.items.map { it.toDomain() }
             is RemoteResult.Error -> emptyList()
         }
     }
 
     override suspend fun getPopularProducts(limit: Int): List<ShopProduct> =
         when (val response = shopApi.getPopularProducts(limit)) {
-            is RemoteResult.Success -> response.data.map { it.loadFullProduct() }
+            is RemoteResult.Success -> response.data.map { it.toDomain() }
             is RemoteResult.Error -> emptyList()
         }
 
@@ -122,22 +122,17 @@ class BackendShopRepository(
         return order.toDomain(deliveryAddress = address.trim(), paymentMethodOverride = paymentMethod)
     }
 
-    private suspend fun ProductSummaryDto.loadFullProduct(): ShopProduct =
-        when (val response = shopApi.getProduct(id)) {
-            is RemoteResult.Success -> response.data.toDomain()
-            is RemoteResult.Error -> toDomain()
-        }
-
-    private fun ProductSummaryDto.toDomain(): ShopProduct =
+    private suspend fun ProductSummaryDto.toDomain(): ShopProduct =
         ShopProduct(
             id = id,
             name = name,
-            category = "",
-            description = "",
-            priceRub = (discountPrice ?: price).toBigDecimal().toInt(),
-            stock = 1,
+            category = categoryNames()[categoryId] ?: categoryId,
+            description = description,
+            priceRub = (discountPrice ?: price).toRubInt(),
+            stock = stock,
             rating = rating,
             reviews = 0,
+            imageUrl = imageUrls.firstOrNull(),
         )
 
     private suspend fun ProductDto.toDomain(): ShopProduct =
@@ -146,10 +141,11 @@ class BackendShopRepository(
             name = name,
             category = categoryNames()[categoryId] ?: categoryId,
             description = description,
-            priceRub = (discountPrice ?: price).toBigDecimal().toInt(),
+            priceRub = (discountPrice ?: price).toRubInt(),
             stock = stock,
             rating = rating,
             reviews = 0,
+            imageUrl = imageUrls.firstOrNull(),
         )
 
     private suspend fun OrderDto.toDomain(
@@ -164,7 +160,7 @@ class BackendShopRepository(
                 "CANCELLED" -> ShopOrderStatus.Cancelled
                 else -> ShopOrderStatus.Created
             },
-            totalRub = totalAmount.toBigDecimal().toInt(),
+            totalRub = totalAmount.toRubInt(),
             deliveryAddress = deliveryAddress ?: deliveryAddressId,
             paymentMethod = paymentMethodOverride ?: ShopPaymentMethod.Card,
         )
@@ -218,3 +214,6 @@ private fun ShopPaymentMethod.toBackend(): String =
         ShopPaymentMethod.Sbp -> "SBP"
         ShopPaymentMethod.OnDelivery -> "ON_DELIVERY"
     }
+
+private fun String.toRubInt(): Int =
+    substringBefore('.').toIntOrNull() ?: toDoubleOrNull()?.toInt() ?: 0

@@ -38,6 +38,7 @@ internal fun ProductUiState.toProductState(): EpsProductState =
         description = description,
         priceText = priceText,
         ratingText = "$rating *",
+        imageUrl = imageUrl,
         imageState = imageState,
         cardState = cardState,
     )
@@ -49,6 +50,7 @@ internal fun ProductUiState.toDetailsState(quantityStepperState: EpsQuantityStep
         priceText = priceText,
         description = description,
         stockText = "Остаток: $stock шт.",
+        imageUrl = imageUrl,
         imageState = imageState,
         quantityStepperState = quantityStepperState,
     )
@@ -156,9 +158,9 @@ internal fun MainContainerState.toProfileContentState(): EpsProfileContentState 
         orderHistoryButtonState = orderHistoryButtonState,
         actionsState = EpsProfileActionsState(
             actions = listOf(
-                EpsProfileActionState("Сменить PIN-код", profileActionCardState),
-                EpsProfileActionState("Мои устройства", profileActionCardState),
-                EpsProfileActionState("Уведомления", profileActionCardState),
+                EpsProfileActionState("Сменить PIN-код", changePinActionCardState),
+                EpsProfileActionState("Мои устройства", devicesActionCardState),
+                EpsProfileActionState("Уведомления", notificationsActionCardState),
             ),
         ),
         logoutButtonState = profileLogoutButtonState,

@@ -9,6 +9,7 @@ data class ShopProduct(
     val stock: Int,
     val rating: Double,
     val reviews: Int,
+    val imageUrl: String? = null,
 )
 
 data class ShopCartItem(

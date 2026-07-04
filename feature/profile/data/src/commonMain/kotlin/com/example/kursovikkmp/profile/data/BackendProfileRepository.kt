@@ -35,8 +35,18 @@ class BackendProfileRepository(
     override suspend fun updateProfile(fullName: String, phone: String, defaultAddress: String): CustomerProfile {
         if (backendSession.accessToken.isBlank()) return CustomerProfile()
 
+        val currentProfile = when (val profileResponse = profileApi.getProfile()) {
+            is RemoteResult.Success -> profileResponse.data
+            is RemoteResult.Error -> null
+        }
+        val currentDefaultAddressId = currentProfile?.defaultAddressId
         val addressId = if (defaultAddress.isBlank()) {
             null
+        } else if (currentDefaultAddressId != null) {
+            when (val addressResponse = profileApi.updateAddress(currentDefaultAddressId, defaultAddress.toAddressRequest())) {
+                is RemoteResult.Success -> addressResponse.data.id
+                is RemoteResult.Error -> return getProfile()
+            }
         } else {
             when (val addressResponse = profileApi.createAddress(defaultAddress.toAddressRequest())) {
                 is RemoteResult.Success -> addressResponse.data.id

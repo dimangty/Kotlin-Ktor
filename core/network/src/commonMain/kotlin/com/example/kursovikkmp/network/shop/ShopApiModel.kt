@@ -14,9 +14,12 @@ data class CategoryDto(
 @Serializable
 data class ProductSummaryDto(
     val id: String,
+    val categoryId: String = "",
     val name: String,
+    val description: String = "",
     val price: String,
     val discountPrice: String? = null,
+    val stock: Int = 0,
     val rating: Double,
     val imageUrls: List<String> = emptyList(),
 )

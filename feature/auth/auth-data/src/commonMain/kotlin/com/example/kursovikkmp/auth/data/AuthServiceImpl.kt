@@ -23,6 +23,12 @@ class AuthServiceImpl(
     override fun hasConfiguredPin(): Boolean =
         backendSession.isPinConfigured
 
+    override fun hasSavedSession(): Boolean =
+        backendSession.accessToken.isNotBlank() || backendSession.refreshToken.isNotBlank()
+
+    override fun shouldCreatePinAfterPasswordLogin(): Boolean =
+        !backendSession.isPinConfigured
+
     override suspend fun login(email: String, password: String): Result<Unit> =
         requestTokens(
             request = { authApi.login(LoginRequest(email = email, password = password)) },

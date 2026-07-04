@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.kursovikkmp.uikit.component.card.EpsCard
+import com.example.kursovikkmp.uikit.component.image.EpsImage
+import com.example.kursovikkmp.uikit.component.image.EpsImageState
 import com.example.kursovikkmp.uikit.component.imageplaceholder.EpsImagePlaceholder
 import com.example.kursovikkmp.uikit.component.imageplaceholder.EpsImagePlaceholderState
 import com.example.kursovikkmp.uikit.component.quantity.EpsQuantityStepper
@@ -26,12 +28,20 @@ import com.example.kursovikkmp.uikit.component.text.EpsTextStyle
 @Composable
 fun EpsProductImage(
     state: EpsImagePlaceholderState,
+    imageUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    EpsImagePlaceholder(
-        state = state,
-        modifier = modifier,
-    )
+    if (imageUrl.isNullOrBlank()) {
+        EpsImagePlaceholder(
+            state = state,
+            modifier = modifier,
+        )
+    } else {
+        EpsImage(
+            state = EpsImageState(url = imageUrl, contentDescription = state.label),
+            modifier = modifier,
+        )
+    }
 }
 
 @Composable
@@ -44,7 +54,7 @@ fun EpsProductCard(
         modifier = modifier,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EpsProductImage(state = state.imageState, modifier = Modifier.fillMaxWidth().height(96.dp))
+            EpsProductImage(state = state.imageState, imageUrl = state.imageUrl, modifier = Modifier.fillMaxWidth().height(96.dp))
             EpsText(EpsTextState(state.name, fontWeight = FontWeight.SemiBold))
             EpsText(EpsTextState(state.priceText, style = EpsTextStyle.Price))
         }
@@ -61,7 +71,7 @@ fun EpsProductListItem(
         modifier = modifier,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            EpsProductImage(state = state.imageState, modifier = Modifier.size(82.dp))
+            EpsProductImage(state = state.imageState, imageUrl = state.imageUrl, modifier = Modifier.size(82.dp))
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 EpsText(EpsTextState(state.name, fontWeight = FontWeight.SemiBold))
@@ -78,6 +88,7 @@ data class EpsProductDetailsState(
     val priceText: String,
     val description: String,
     val stockText: String,
+    val imageUrl: String? = null,
     val imageState: EpsImagePlaceholderState,
     val quantityStepperState: EpsQuantityStepperState,
 )
@@ -91,7 +102,7 @@ fun EpsProductDetails(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        EpsProductImage(state = state.imageState, modifier = Modifier.fillMaxWidth().height(220.dp))
+        EpsProductImage(state = state.imageState, imageUrl = state.imageUrl, modifier = Modifier.fillMaxWidth().height(220.dp))
         EpsScreenTitle(state.name)
         EpsSecondaryText(state.ratingText)
         EpsText(EpsTextState(state.priceText, style = EpsTextStyle.Price))

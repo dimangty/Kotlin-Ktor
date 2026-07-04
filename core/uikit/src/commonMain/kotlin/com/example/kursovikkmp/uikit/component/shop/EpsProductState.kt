@@ -8,6 +8,7 @@ data class EpsProductState(
     val description: String,
     val priceText: String,
     val ratingText: String,
+    val imageUrl: String? = null,
     val imageState: EpsImagePlaceholderState,
     val cardState: EpsCardState,
 )
