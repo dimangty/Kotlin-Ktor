@@ -6,5 +6,5 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val moduleProfileData = module {
-    singleOf(::InMemoryProfileRepository) bind ProfileRepository::class
+    singleOf(::BackendProfileRepository) bind ProfileRepository::class
 }

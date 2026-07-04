@@ -15,6 +15,10 @@ services:
       POSTGRES_PASSWORD: shopkmp_secret
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_REALM: shopkmp
+      KEYCLOAK_CLIENT_ID: shopkmp-backend
+      KEYCLOAK_CLIENT_SECRET: shopkmp_backend_secret
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin_secret
       OPENSEARCH_URL: http://opensearch:9200
       ACCESS_LOG_PATH: /var/log/shopkmp/shopkmp.access.log
     volumes:
@@ -74,6 +78,7 @@ services:
     container_name: shopkmp-keycloak
     command:
       - start-dev
+      - --import-realm
     ports:
       - "8180:8080"
     environment:
@@ -97,6 +102,8 @@ services:
       retries: 10
       start_period: 30s
     restart: unless-stopped
+    volumes:
+      - ./docker/keycloak/realm-export.json:/opt/keycloak/data/import/shopkmp-realm.json:ro
     networks:
       - shopkmp-network
 

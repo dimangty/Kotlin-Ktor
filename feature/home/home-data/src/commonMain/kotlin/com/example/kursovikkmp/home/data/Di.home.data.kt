@@ -6,5 +6,5 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val moduleHomeData = module {
-    singleOf(::InMemoryShopRepository) bind ShopRepository::class
+    singleOf(::BackendShopRepository) bind ShopRepository::class
 }

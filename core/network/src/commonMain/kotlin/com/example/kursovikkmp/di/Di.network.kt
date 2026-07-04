@@ -2,6 +2,7 @@ package com.example.kursovikkmp.di
 
 import com.example.kursovikkmp.network.DateSerializer
 import com.example.kursovikkmp.network.DateTimeSerializer
+import com.example.kursovikkmp.network.BackendSession
 import com.example.kursovikkmp.network.NetworkSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
@@ -34,6 +35,8 @@ val moduleNetwork = module {
     }
 
     single { NetworkSettings() }
+
+    single { BackendSession(get()) }
 
     single {
         HttpClient {
