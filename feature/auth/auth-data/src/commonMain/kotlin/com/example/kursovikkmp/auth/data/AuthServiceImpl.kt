@@ -8,6 +8,7 @@ import com.example.kursovikkmp.network.BackendSession
 import com.example.kursovikkmp.network.auth.AuthApi
 import com.example.kursovikkmp.network.auth.LoginRequest
 import com.example.kursovikkmp.network.auth.LogoutRequest
+import com.example.kursovikkmp.network.auth.PinChangeRequest
 import com.example.kursovikkmp.network.auth.PinLoginRequest
 import com.example.kursovikkmp.network.auth.PinSetRequest
 import com.example.kursovikkmp.network.auth.RegisterRequest
@@ -63,6 +64,20 @@ class AuthServiceImpl(
         }
     }
 
+    override suspend fun changePin(currentPin: String, newPin: String): Result<Unit> =
+        when (
+            authApi.changePin(
+                PinChangeRequest(
+                    deviceId = backendSession.deviceId,
+                    currentPin = currentPin,
+                    newPin = newPin,
+                ),
+            )
+        ) {
+            is RemoteResult.Success -> Result.success(Unit)
+            is RemoteResult.Error -> Result.failure(AuthError.InvalidPin)
+        }
+
     override suspend fun loginByPin(pin: String): Result<Unit> =
         requestTokens(
             request = { authApi.loginByPin(PinLoginRequest(deviceId = backendSession.deviceId, pin = pin)) },
@@ -70,12 +85,12 @@ class AuthServiceImpl(
             onSuccess = { backendSession.markPinUsed() },
         )
 
-    override fun getPinDevices(): List<AuthPinDevice> {
+    override suspend fun getPinDevices(): List<AuthPinDevice> {
         if (!backendSession.isPinConfigured || backendSession.accessToken.isBlank()) {
             return emptyList()
         }
 
-        return when (val response = kotlinx.coroutines.runBlocking { authApi.getPinDevices() }) {
+        return when (val response = authApi.getPinDevices()) {
             is RemoteResult.Success -> response.data.map {
                 AuthPinDevice(
                     id = it.deviceId,
@@ -89,8 +104,8 @@ class AuthServiceImpl(
         }
     }
 
-    override fun revokePinDevice(deviceId: String) {
-        kotlinx.coroutines.runBlocking { authApi.revokePinDevice(deviceId) }
+    override suspend fun revokePinDevice(deviceId: String) {
+        authApi.revokePinDevice(deviceId)
         if (deviceId == backendSession.deviceId) {
             backendSession.clearPin()
         }

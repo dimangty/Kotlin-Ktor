@@ -20,7 +20,7 @@ class PinViewModel(
 ) : BaseViewModel<PinUiEvent, PinState>(PinState()) {
 
     init {
-        updateState { buildState(pin = pin, pinError = pinError) }
+        updateState { buildState(pin = pin, currentPinForChange = currentPinForChange, pinError = pinError) }
     }
 
     override fun initTopBarState(): suspend EpsTopBarState.() -> EpsTopBarState = {
@@ -31,14 +31,14 @@ class PinViewModel(
         when (event) {
             is PinUiEvent.OnPinChanged -> {
                 val pin = event.pin.filter { it.isDigit() }.take(4)
-                updateState { buildState(pin = pin, pinError = null) }
+                updateState { buildState(pin = pin, currentPinForChange = currentPinForChange, pinError = null) }
             }
             is PinUiEvent.OnDigitClicked -> {
                 val pin = (state.pin + event.digit.toString()).take(4)
-                updateState { buildState(pin = pin, pinError = null) }
+                updateState { buildState(pin = pin, currentPinForChange = currentPinForChange, pinError = null) }
             }
             PinUiEvent.OnBackspaceClicked -> {
-                updateState { buildState(pin = pin.dropLast(1), pinError = null) }
+                updateState { buildState(pin = pin.dropLast(1), currentPinForChange = currentPinForChange, pinError = null) }
             }
             is PinUiEvent.OnVerifyClicked -> {
                 submitPin(state.pin)
@@ -52,9 +52,20 @@ class PinViewModel(
 
     private fun buildState(
         pin: String,
+        currentPinForChange: String?,
         pinError: String?,
     ): PinState {
         val isVerifyEnabled = pin.length == 4
+        val headerTitle = if (mode == PinScreenMode.Change && currentPinForChange != null) {
+            "Введите новый PIN"
+        } else {
+            mode.title
+        }
+        val headerSubtitle = if (mode == PinScreenMode.Change && currentPinForChange != null) {
+            "Новый PIN будет привязан к текущему устройству"
+        } else {
+            mode.subtitle
+        }
         val digitButtonStates = (0..9).associateWith { digit ->
             EpsButtonState(
                 text = digit.toString(),
@@ -82,11 +93,12 @@ class PinViewModel(
 
         return PinState(
             pin = pin,
+            currentPinForChange = currentPinForChange,
             pinError = pinError,
             isVerifyEnabled = isVerifyEnabled,
             headerState = EpsAuthHeaderState(
-                title = mode.title,
-                subtitle = mode.subtitle,
+                title = headerTitle,
+                subtitle = headerSubtitle,
                 titleStyle = EpsTextStyle.Title,
             ),
             digitButtonStates = digitButtonStates,
@@ -97,7 +109,7 @@ class PinViewModel(
                 showLockAction = mode == PinScreenMode.Login,
             ),
             continueButtonState = EpsButtonState(
-                text = "Продолжить",
+                text = if (mode == PinScreenMode.Change && currentPinForChange != null) "Сменить PIN" else "Продолжить",
                 enabled = isVerifyEnabled,
                 onClick = { onUiEvent(PinUiEvent.OnVerifyClicked) },
             ),
@@ -114,16 +126,32 @@ class PinViewModel(
     private fun submitPin(pin: String) {
         viewModelScope.launch {
             if (pin.length == 4) {
+                if (mode == PinScreenMode.Change && state.currentPinForChange == null) {
+                    updateState {
+                        buildState(
+                            pin = "",
+                            currentPinForChange = pin,
+                            pinError = null,
+                        )
+                    }
+                    return@launch
+                }
                 showLoading()
                 val result = when (mode) {
                     PinScreenMode.Create -> authService.createPin(pin)
-                    PinScreenMode.Change -> authService.createPin(pin)
+                    PinScreenMode.Change -> authService.changePin(state.currentPinForChange.orEmpty(), pin)
                     PinScreenMode.Login -> authService.loginByPin(pin)
                 }
                 result.onSuccess {
                     replaceRoot(NavigationAction.NavigateToMain)
                 }.onFailure {
-                    updateState { buildState(pin = "", pinError = it.message) }
+                    updateState {
+                        buildState(
+                            pin = "",
+                            currentPinForChange = currentPinForChange,
+                            pinError = it.message,
+                        )
+                    }
                     showToast(it.message ?: getString(Res.string.invalid_pin), isErrorToast = true)
                 }
                 hideLoading()

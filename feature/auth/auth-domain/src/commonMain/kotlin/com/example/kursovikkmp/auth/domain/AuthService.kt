@@ -25,8 +25,9 @@ interface AuthService {
     suspend fun login(email: String, password: String): Result<Unit>
     suspend fun signUp(data: SignUpData): Result<Unit>
     suspend fun createPin(pin: String): Result<Unit>
+    suspend fun changePin(currentPin: String, newPin: String): Result<Unit>
     suspend fun loginByPin(pin: String): Result<Unit>
-    fun getPinDevices(): List<AuthPinDevice>
-    fun revokePinDevice(deviceId: String)
+    suspend fun getPinDevices(): List<AuthPinDevice>
+    suspend fun revokePinDevice(deviceId: String)
     suspend fun logout()
 }

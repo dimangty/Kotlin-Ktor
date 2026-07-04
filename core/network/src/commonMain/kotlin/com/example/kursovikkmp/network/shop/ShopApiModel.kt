@@ -96,6 +96,13 @@ data class CreateOrderRequest(
 )
 
 @Serializable
+data class PaymentConfirmResponse(
+    val paymentId: String,
+    val status: String,
+    val paymentUrl: String? = null,
+)
+
+@Serializable
 data class OrderDto(
     val id: String,
     val number: Int,

@@ -1,10 +1,10 @@
 package com.example.kursovikkmp.profile.domain
 
 data class CustomerProfile(
-    val fullName: String,
-    val email: String,
-    val phone: String,
-    val defaultAddress: String,
+    val fullName: String = "",
+    val email: String = "",
+    val phone: String = "",
+    val defaultAddress: String = "",
 )
 
 data class PinDevice(

@@ -14,6 +14,9 @@ data class RegisterRequest(
 data class LoginRequest(val email: String, val password: String)
 
 @Serializable
+data class RefreshRequest(val refreshToken: String)
+
+@Serializable
 data class LogoutRequest(val refreshToken: String? = null)
 
 @Serializable
@@ -21,6 +24,9 @@ data class PinSetRequest(val deviceId: String, val deviceName: String, val pin: 
 
 @Serializable
 data class PinLoginRequest(val deviceId: String, val pin: String)
+
+@Serializable
+data class PinChangeRequest(val deviceId: String, val currentPin: String, val newPin: String)
 
 @Serializable
 data class TokenResponse(

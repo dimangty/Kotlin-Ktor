@@ -4,11 +4,13 @@ import com.example.kursovikkmp.network.api.ApiRoute
 import com.example.kursovikkmp.network.api.request.DeleteRequest
 import com.example.kursovikkmp.network.api.request.GetRequest
 import com.example.kursovikkmp.network.api.request.PostRequest
+import com.example.kursovikkmp.network.api.request.PutRequest
 import com.example.kursovikkmp.remoteresult.RemoteResult
 
 class AuthApi internal constructor(
     private val getRequest: GetRequest,
     private val postRequest: PostRequest,
+    private val putRequest: PutRequest,
     private val deleteRequest: DeleteRequest,
 ) {
     suspend fun login(request: LoginRequest): RemoteResult<TokenResponse> =
@@ -17,8 +19,14 @@ class AuthApi internal constructor(
     suspend fun register(request: RegisterRequest): RemoteResult<TokenResponse> =
         postRequest.post(path = "${ApiRoute.AUTH}/register", body = request)
 
+    suspend fun refresh(request: RefreshRequest): RemoteResult<TokenResponse> =
+        postRequest.post(path = "${ApiRoute.AUTH}/refresh", body = request)
+
     suspend fun createPin(request: PinSetRequest): RemoteResult<Unit> =
         postRequest.post(path = "${ApiRoute.AUTH}/pin", body = request, requiresAuth = true)
+
+    suspend fun changePin(request: PinChangeRequest): RemoteResult<Unit> =
+        putRequest.put(path = "${ApiRoute.AUTH}/pin", body = request, requiresAuth = true)
 
     suspend fun loginByPin(request: PinLoginRequest): RemoteResult<TokenResponse> =
         postRequest.post(path = "${ApiRoute.AUTH}/pin/login", body = request)

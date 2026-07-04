@@ -10,21 +10,21 @@ import com.example.kursovikkmp.uikit.component.textfield.defaulttextfield.EpsTex
 import com.example.kursovikkmp.uikit.component.textfield.passwordtextfield.EpsPasswordTextFieldState
 
 data class LoginState(
-    val email: String = "user@example.com",
-    val password: String = "S3cret!pass",
+    val email: String = "",
+    val password: String = "",
     val passwordVisible: Boolean = false,
     val error: String? = null,
-    val isLoginEnabled: Boolean = true,
+    val isLoginEnabled: Boolean = false,
     val headerState: EpsAuthHeaderState = EpsAuthHeaderState(
         title = "ShopKMP",
         subtitle = "Покупки в несколько касаний",
     ),
     val emailTextFieldState: EpsTextFieldState = EpsTextFieldState(
-        value = "user@example.com",
+        value = "",
         label = "Email",
     ),
     val passwordTextFieldState: EpsPasswordTextFieldState = EpsPasswordTextFieldState(
-        value = "S3cret!pass",
+        value = "",
         label = "Пароль",
     ),
     val loginButtonState: EpsButtonState = EpsButtonState(text = "Войти"),

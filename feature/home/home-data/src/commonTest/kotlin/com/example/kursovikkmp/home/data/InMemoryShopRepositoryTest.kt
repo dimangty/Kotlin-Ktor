@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.home.data
 
 import com.example.kursovikkmp.home.domain.ShopPaymentMethod
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -10,7 +11,7 @@ import kotlin.test.assertTrue
 class InMemoryShopRepositoryTest {
 
     @Test
-    fun addToCartCapsQuantityByProductStock() {
+    fun addToCartCapsQuantityByProductStock() = runBlocking {
         val repository = InMemoryShopRepository()
         val product = repository.getProduct("blender")
 
@@ -23,7 +24,7 @@ class InMemoryShopRepositoryTest {
     }
 
     @Test
-    fun setCartQuantityRemovesItemWhenQuantityIsZero() {
+    fun setCartQuantityRemovesItemWhenQuantityIsZero() = runBlocking {
         val repository = InMemoryShopRepository()
         repository.addToCart(productId = "headphones", quantity = 2)
 
@@ -33,7 +34,7 @@ class InMemoryShopRepositoryTest {
     }
 
     @Test
-    fun checkoutRequiresAddressAndCartItems() {
+    fun checkoutRequiresAddressAndCartItems() = runBlocking {
         val repository = InMemoryShopRepository()
 
         assertNull(repository.checkout(address = "Новосибирск", paymentMethod = ShopPaymentMethod.Card))
@@ -45,7 +46,7 @@ class InMemoryShopRepositoryTest {
     }
 
     @Test
-    fun checkoutCreatesNewestOrderWithDeliveryAndPaymentSnapshot() {
+    fun checkoutCreatesNewestOrderWithDeliveryAndPaymentSnapshot() = runBlocking {
         val repository = InMemoryShopRepository()
         repository.addToCart(productId = "headphones", quantity = 2)
 

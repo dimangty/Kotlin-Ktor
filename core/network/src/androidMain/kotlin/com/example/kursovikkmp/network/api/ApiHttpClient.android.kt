@@ -34,7 +34,7 @@ internal actual class ApiHttpClient(
                     println(message)
                 }
             }
-            level = LogLevel.BODY
+            level = LogLevel.NONE
         }
         defaultRequest {
             url(networkSettings.serverUrl)

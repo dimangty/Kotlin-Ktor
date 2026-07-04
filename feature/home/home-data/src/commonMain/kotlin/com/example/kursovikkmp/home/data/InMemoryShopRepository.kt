@@ -12,29 +12,32 @@ class InMemoryShopRepository : ShopRepository {
     private val createdOrders = mutableListOf<ShopOrder>()
     private var nextOrderNumber = 1043
 
-    override fun getCategories(): List<String> =
+    override suspend fun getCategories(): List<String> =
         products.map { it.category }.distinct()
 
-    override fun getProducts(): List<ShopProduct> =
-        products
+    override suspend fun getProducts(query: String, category: String?): List<ShopProduct> =
+        products.filter { product ->
+            (category == null || product.category == category) &&
+                (query.isBlank() || product.name.contains(query, ignoreCase = true))
+        }
 
-    override fun getPopularProducts(limit: Int): List<ShopProduct> =
+    override suspend fun getPopularProducts(limit: Int): List<ShopProduct> =
         products.take(limit)
 
-    override fun getProduct(id: String): ShopProduct? =
+    override suspend fun getProduct(id: String): ShopProduct? =
         products.firstOrNull { it.id == id }
 
-    override fun getCartItems(): List<ShopCartItem> =
+    override suspend fun getCartItems(): List<ShopCartItem> =
         cart.mapNotNull { (productId, quantity) ->
             getProduct(productId)?.let { product ->
                 ShopCartItem(product = product, quantity = quantity)
             }
         }
 
-    override fun getOrders(): List<ShopOrder> =
+    override suspend fun getOrders(): List<ShopOrder> =
         createdOrders + initialOrders
 
-    override fun addToCart(productId: String, quantity: Int): Boolean {
+    override suspend fun addToCart(productId: String, quantity: Int): Boolean {
         val product = getProduct(productId) ?: return false
         val currentQuantity = cart[productId] ?: 0
         val nextQuantity = (currentQuantity + quantity).coerceAtMost(product.stock)
@@ -42,16 +45,17 @@ class InMemoryShopRepository : ShopRepository {
         return true
     }
 
-    override fun setCartQuantity(productId: String, quantity: Int) {
-        val product = getProduct(productId) ?: return
+    override suspend fun setCartQuantity(productId: String, quantity: Int): Boolean {
+        val product = getProduct(productId) ?: return false
         if (quantity <= 0) {
             cart.remove(productId)
         } else {
             cart[productId] = quantity.coerceAtMost(product.stock)
         }
+        return true
     }
 
-    override fun checkout(address: String, paymentMethod: ShopPaymentMethod): ShopOrder? {
+    override suspend fun checkout(address: String, paymentMethod: ShopPaymentMethod): ShopOrder? {
         if (address.isBlank() || cart.isEmpty()) {
             return null
         }

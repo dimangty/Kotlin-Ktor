@@ -13,6 +13,7 @@ internal class ShopStore(
     private val usersByEmail = linkedMapOf<String, String>()
     private val sessions = TokenService()
     private val keycloak = KeycloakAuthBackend.fromEnvironment()
+    private val localAuthEnabled = authBackendMode() == "local"
     private val pins = linkedMapOf<String, DevicePinRecord>()
     private val carts = linkedMapOf<String, MutableMap<String, Int>>()
     private val addresses = linkedMapOf<String, AddressRecord>()
@@ -105,6 +106,7 @@ internal class ShopStore(
         validateEmail(request.email)
         validatePhone(request.phone)
         validatePassword(request.password)
+        requireConfiguredAuthBackend()
         val email = request.email.trim().lowercase()
         if (usersByEmail.containsKey(email)) {
             throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
@@ -131,6 +133,7 @@ internal class ShopStore(
         val user = userByEmail(request.email)
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
         keycloak?.let { return@locked it.login(request, user.id) }
+        requireConfiguredAuthBackend()
         if (!Passwords.verify(request.password, user.passwordHash)) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
         }
@@ -139,6 +142,7 @@ internal class ShopStore(
 
     fun refresh(request: RefreshRequest): TokenResponse = locked {
         keycloak?.let { return@locked it.refresh(request.refreshToken) }
+        requireConfiguredAuthBackend()
         val userId = sessions.refresh(request.refreshToken)
         sessions.issue(userId).toResponse(userId)
     }
@@ -155,6 +159,7 @@ internal class ShopStore(
         keycloak?.userId(accessToken)?.let { userId ->
             return@locked users[userId] ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Unknown token subject")
         }
+        requireConfiguredAuthBackend()
         val userId = sessions.userId(accessToken)
         users[userId] ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
     }
@@ -728,6 +733,16 @@ internal class ShopStore(
     private fun userByEmail(email: String): UserRecord? =
         usersByEmail[email.trim().lowercase()]?.let { users[it] }
 
+    private fun requireConfiguredAuthBackend() {
+        if (keycloak == null && !localAuthEnabled) {
+            throw ApiException(
+                HttpStatusCode.BadGateway,
+                "KEYCLOAK_NOT_CONFIGURED",
+                "Keycloak is required unless AUTH_BACKEND=local is set",
+            )
+        }
+    }
+
     private fun <T> locked(block: () -> T): T = synchronized(lock) { block() }
 
     companion object {
@@ -756,6 +771,11 @@ private fun isAdminEmail(email: String): Boolean {
         ?: return false
     return email in configured.split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
 }
+
+private fun authBackendMode(): String =
+    (System.getProperty("shopkmp.auth.backend") ?: System.getenv("AUTH_BACKEND") ?: "keycloak")
+        .trim()
+        .lowercase()
 
 private fun validateEmail(email: String) {
     if (!email.contains("@") || !email.contains(".")) {

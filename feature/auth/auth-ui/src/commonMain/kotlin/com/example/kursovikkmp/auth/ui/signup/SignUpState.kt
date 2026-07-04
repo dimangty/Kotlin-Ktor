@@ -6,38 +6,38 @@ import com.example.kursovikkmp.uikit.component.textfield.defaulttextfield.EpsTex
 import com.example.kursovikkmp.uikit.component.textfield.passwordtextfield.EpsPasswordTextFieldState
 
 data class SignUpState(
-    val fullName: String = "Иван Петров",
-    val email: String = "user@example.com",
-    val phone: String = "+7 913 000-00-00",
-    val password: String = "S3cret!pass",
-    val repeatedPassword: String = "S3cret!pass",
+    val fullName: String = "",
+    val email: String = "",
+    val phone: String = "",
+    val password: String = "",
+    val repeatedPassword: String = "",
     val passwordVisible: Boolean = false,
     val repeatedPasswordVisible: Boolean = false,
-    val termsAccepted: Boolean = true,
+    val termsAccepted: Boolean = false,
     val errorMessage: String? = null,
     val fullNameTextFieldState: EpsTextFieldState = EpsTextFieldState(
-        value = "Иван Петров",
+        value = "",
         label = "Имя и фамилия",
     ),
     val emailTextFieldState: EpsTextFieldState = EpsTextFieldState(
-        value = "user@example.com",
+        value = "",
         label = "Email",
     ),
     val phoneTextFieldState: EpsTextFieldState = EpsTextFieldState(
-        value = "+7 913 000-00-00",
+        value = "",
         label = "Телефон",
     ),
     val passwordTextFieldState: EpsPasswordTextFieldState = EpsPasswordTextFieldState(
-        value = "S3cret!pass",
+        value = "",
         label = "Пароль",
     ),
     val repeatedPasswordTextFieldState: EpsPasswordTextFieldState = EpsPasswordTextFieldState(
-        value = "S3cret!pass",
+        value = "",
         label = "Повторите пароль",
     ),
     val termsCheckboxState: EpsCheckboxState = EpsCheckboxState(
         label = "Принимаю условия сервиса",
-        checked = true,
+        checked = false,
     ),
     val createAccountButtonState: EpsButtonState = EpsButtonState(text = "Создать аккаунт"),
 ) {

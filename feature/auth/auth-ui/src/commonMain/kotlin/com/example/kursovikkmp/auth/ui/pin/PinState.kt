@@ -7,6 +7,7 @@ import com.example.kursovikkmp.uikit.component.pin.EpsPinKeypadState
 
 data class PinState(
     val pin: String = "",
+    val currentPinForChange: String? = null,
     val pinError: String? = null,
     val isVerifyEnabled: Boolean = false,
     val headerState: EpsAuthHeaderState = EpsAuthHeaderState(

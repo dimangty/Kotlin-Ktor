@@ -16,8 +16,23 @@ class ShopApi internal constructor(
     suspend fun getCategories(): RemoteResult<List<CategoryDto>> =
         getRequest.get(path = ApiRoute.CATEGORIES)
 
-    suspend fun getProducts(): RemoteResult<PageResponse<ProductSummaryDto>> =
-        getRequest.get(path = ApiRoute.PRODUCTS)
+    suspend fun getProducts(categoryId: String? = null): RemoteResult<PageResponse<ProductSummaryDto>> =
+        getRequest.get(
+            path = ApiRoute.PRODUCTS,
+            queryParams = categoryId?.let { mapOf("categoryId" to it) }.orEmpty(),
+        )
+
+    suspend fun searchProducts(
+        query: String,
+        categoryId: String? = null,
+    ): RemoteResult<PageResponse<ProductSummaryDto>> =
+        getRequest.get(
+            path = "${ApiRoute.PRODUCTS}/search",
+            queryParams = buildMap {
+                put("q", query)
+                categoryId?.let { put("categoryId", it) }
+            },
+        )
 
     suspend fun getPopularProducts(limit: Int): RemoteResult<List<ProductSummaryDto>> =
         getRequest.get(
@@ -33,6 +48,9 @@ class ShopApi internal constructor(
 
     suspend fun getOrders(): RemoteResult<PageResponse<OrderDto>> =
         getRequest.get(path = ApiRoute.ORDERS, requiresAuth = true)
+
+    suspend fun getAddresses(): RemoteResult<List<AddressDto>> =
+        getRequest.get(path = ApiRoute.ADDRESSES, requiresAuth = true)
 
     suspend fun addToCart(request: AddCartItemRequest): RemoteResult<CartDto> =
         postRequest.post(path = "${ApiRoute.CART}/items", body = request, requiresAuth = true)
@@ -52,4 +70,7 @@ class ShopApi internal constructor(
 
     suspend fun createOrder(request: CreateOrderRequest): RemoteResult<OrderDto> =
         postRequest.post(path = ApiRoute.ORDERS, body = request, requiresAuth = true)
+
+    suspend fun confirmPayment(paymentId: String): RemoteResult<PaymentConfirmResponse> =
+        postRequest.post(path = "${ApiRoute.PAYMENTS}/$paymentId/confirm", requiresAuth = true)
 }

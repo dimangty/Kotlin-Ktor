@@ -7,6 +7,8 @@ import com.example.kursovikkmp.home.domain.ShopPaymentMethod
 import com.example.kursovikkmp.home.domain.ShopProduct
 import com.example.kursovikkmp.home.domain.ShopRepository
 import com.example.kursovikkmp.network.shop.AddCartItemRequest
+import com.example.kursovikkmp.network.shop.AddressDto
+import com.example.kursovikkmp.network.shop.CategoryDto
 import com.example.kursovikkmp.network.shop.CreateOrderRequest
 import com.example.kursovikkmp.network.shop.OrderDto
 import com.example.kursovikkmp.network.shop.ProductDto
@@ -15,122 +17,110 @@ import com.example.kursovikkmp.network.shop.ShopApi
 import com.example.kursovikkmp.network.shop.UpdateCartItemRequest
 import com.example.kursovikkmp.network.shop.UpsertAddressRequest
 import com.example.kursovikkmp.remoteresult.RemoteResult
-import kotlinx.coroutines.runBlocking
 
 class BackendShopRepository(
     private val shopApi: ShopApi,
 ) : ShopRepository {
-    private val fallback = InMemoryShopRepository()
+    private var categoriesById: Map<String, String> = emptyMap()
+    private var categoryIdsByName: Map<String, String> = emptyMap()
 
-    override fun getCategories(): List<String> =
-        runBackend {
-            when (val response = shopApi.getCategories()) {
-                is RemoteResult.Success -> response.data.map { it.name }
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.getCategories()
+    override suspend fun getCategories(): List<String> =
+        loadCategories().map { it.name }
 
-    override fun getProducts(): List<ShopProduct> =
-        runBackend {
-            when (val response = shopApi.getProducts()) {
-                is RemoteResult.Success -> response.data.items.map { it.loadFullProduct() }
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.getProducts()
-
-    override fun getPopularProducts(limit: Int): List<ShopProduct> =
-        runBackend {
-            when (val response = shopApi.getPopularProducts(limit)) {
-                is RemoteResult.Success -> response.data.map { it.loadFullProduct() }
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.getPopularProducts(limit)
-
-    override fun getProduct(id: String): ShopProduct? =
-        runBackend {
-            when (val response = shopApi.getProduct(id)) {
-                is RemoteResult.Success -> response.data.toDomain()
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.getProduct(id)
-
-    override fun getCartItems(): List<ShopCartItem> =
-        runBackend {
-            when (val response = shopApi.getCart()) {
-                is RemoteResult.Success ->
-                    response.data.items.mapNotNull { item ->
-                        getProduct(item.productId)?.let { product ->
-                            ShopCartItem(product = product, quantity = item.quantity)
-                        }
-                    }
-
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.getCartItems()
-
-    override fun getOrders(): List<ShopOrder> =
-        runBackend {
-            when (val response = shopApi.getOrders()) {
-                is RemoteResult.Success -> response.data.items.map { it.toDomain() }
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.getOrders()
-
-    override fun addToCart(productId: String, quantity: Int): Boolean =
-        runBackend {
-            when (shopApi.addToCart(AddCartItemRequest(productId = productId, quantity = quantity))) {
-                is RemoteResult.Success -> true
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.addToCart(productId, quantity)
-
-    override fun setCartQuantity(productId: String, quantity: Int) {
-        val updated = runBackend {
-            when {
-                quantity <= 0 ->
-                    when (shopApi.deleteCartItem(productId)) {
-                        is RemoteResult.Success -> true
-                        is RemoteResult.Error -> null
-                    }
-
-                else ->
-                    when (shopApi.updateCartItem(productId, UpdateCartItemRequest(quantity = quantity))) {
-                        is RemoteResult.Success -> true
-                        is RemoteResult.Error -> null
-                    }
-            }
+    override suspend fun getProducts(query: String, category: String?): List<ShopProduct> {
+        val categoryId = category?.let { categoryIds()[it] }
+        val response = if (query.isBlank()) {
+            shopApi.getProducts(categoryId)
+        } else {
+            shopApi.searchProducts(query = query, categoryId = categoryId)
         }
-        if (updated != true) {
-            fallback.setCartQuantity(productId, quantity)
+        return when (response) {
+            is RemoteResult.Success -> response.data.items.map { it.loadFullProduct() }
+            is RemoteResult.Error -> emptyList()
         }
     }
 
-    override fun checkout(address: String, paymentMethod: ShopPaymentMethod): ShopOrder? =
-        runBackend {
-            if (address.isBlank()) return@runBackend null
+    override suspend fun getPopularProducts(limit: Int): List<ShopProduct> =
+        when (val response = shopApi.getPopularProducts(limit)) {
+            is RemoteResult.Success -> response.data.map { it.loadFullProduct() }
+            is RemoteResult.Error -> emptyList()
+        }
 
-            val addressId = when (val addressResponse = shopApi.createAddress(address.toAddressRequest())) {
-                is RemoteResult.Success -> addressResponse.data.id
-                is RemoteResult.Error -> return@runBackend null
+    override suspend fun getProduct(id: String): ShopProduct? =
+        when (val response = shopApi.getProduct(id)) {
+            is RemoteResult.Success -> response.data.toDomain()
+            is RemoteResult.Error -> null
+        }
+
+    override suspend fun getCartItems(): List<ShopCartItem> =
+        when (val response = shopApi.getCart()) {
+            is RemoteResult.Success ->
+                response.data.items.mapNotNull { item ->
+                    getProduct(item.productId)?.let { product ->
+                        ShopCartItem(product = product, quantity = item.quantity)
+                    }
+                }
+
+            is RemoteResult.Error -> emptyList()
+        }
+
+    override suspend fun getOrders(): List<ShopOrder> {
+        val addressesById = loadAddresses().associate { it.id to it.toText() }
+        return when (val response = shopApi.getOrders()) {
+            is RemoteResult.Success -> response.data.items.map { it.toDomain(addressesById[it.deliveryAddressId]) }
+            is RemoteResult.Error -> emptyList()
+        }
+    }
+
+    override suspend fun addToCart(productId: String, quantity: Int): Boolean =
+        when (shopApi.addToCart(AddCartItemRequest(productId = productId, quantity = quantity))) {
+            is RemoteResult.Success -> true
+            is RemoteResult.Error -> false
+        }
+
+    override suspend fun setCartQuantity(productId: String, quantity: Int): Boolean =
+        when {
+            quantity <= 0 ->
+                when (shopApi.deleteCartItem(productId)) {
+                    is RemoteResult.Success -> true
+                    is RemoteResult.Error -> false
+                }
+
+            else ->
+                when (shopApi.updateCartItem(productId, UpdateCartItemRequest(quantity = quantity))) {
+                    is RemoteResult.Success -> true
+                    is RemoteResult.Error -> false
+                }
+        }
+
+    override suspend fun checkout(address: String, paymentMethod: ShopPaymentMethod): ShopOrder? {
+        if (address.isBlank()) return null
+
+        val addressId = when (val addressResponse = shopApi.createAddress(address.toAddressRequest())) {
+            is RemoteResult.Success -> addressResponse.data.id
+            is RemoteResult.Error -> return null
+        }
+
+        val order = when (
+            val orderResponse = shopApi.createOrder(
+                CreateOrderRequest(
+                    deliveryAddressId = addressId,
+                    paymentMethod = paymentMethod.toBackend(),
+                ),
+            )
+        ) {
+            is RemoteResult.Success -> orderResponse.data
+            is RemoteResult.Error -> return null
+        }
+
+        order.paymentId?.let { paymentId ->
+            if (shopApi.confirmPayment(paymentId) is RemoteResult.Error) {
+                return null
             }
+        }
 
-            when (
-                val orderResponse = shopApi.createOrder(
-                    CreateOrderRequest(
-                        deliveryAddressId = addressId,
-                        paymentMethod = paymentMethod.toBackend(),
-                    ),
-                )
-            ) {
-                is RemoteResult.Success -> orderResponse.data.toDomain()
-                is RemoteResult.Error -> null
-            }
-        } ?: fallback.checkout(address, paymentMethod)
-
-    private fun <T> runBackend(block: suspend () -> T?): T? =
-        runCatching {
-            runBlocking { block() }
-        }.getOrNull()
+        return order.toDomain(deliveryAddress = address.trim(), paymentMethodOverride = paymentMethod)
+    }
 
     private suspend fun ProductSummaryDto.loadFullProduct(): ShopProduct =
         when (val response = shopApi.getProduct(id)) {
@@ -150,11 +140,11 @@ class BackendShopRepository(
             reviews = 0,
         )
 
-    private fun ProductDto.toDomain(): ShopProduct =
+    private suspend fun ProductDto.toDomain(): ShopProduct =
         ShopProduct(
             id = id,
             name = name,
-            category = categoryId,
+            category = categoryNames()[categoryId] ?: categoryId,
             description = description,
             priceRub = (discountPrice ?: price).toBigDecimal().toInt(),
             stock = stock,
@@ -162,7 +152,10 @@ class BackendShopRepository(
             reviews = 0,
         )
 
-    private fun OrderDto.toDomain(): ShopOrder =
+    private suspend fun OrderDto.toDomain(
+        deliveryAddress: String? = null,
+        paymentMethodOverride: ShopPaymentMethod? = null,
+    ): ShopOrder =
         ShopOrder(
             number = number,
             status = when (status) {
@@ -172,9 +165,36 @@ class BackendShopRepository(
                 else -> ShopOrderStatus.Created
             },
             totalRub = totalAmount.toBigDecimal().toInt(),
-            deliveryAddress = deliveryAddressId,
-            paymentMethod = ShopPaymentMethod.Card,
+            deliveryAddress = deliveryAddress ?: deliveryAddressId,
+            paymentMethod = paymentMethodOverride ?: ShopPaymentMethod.Card,
         )
+
+    private suspend fun loadCategories(): List<CategoryDto> =
+        when (val response = shopApi.getCategories()) {
+            is RemoteResult.Success -> {
+                categoriesById = response.data.associate { it.id to it.name }
+                categoryIdsByName = response.data.associate { it.name to it.id }
+                response.data
+            }
+
+            is RemoteResult.Error -> emptyList()
+        }
+
+    private suspend fun categoryNames(): Map<String, String> {
+        if (categoriesById.isEmpty()) loadCategories()
+        return categoriesById
+    }
+
+    private suspend fun categoryIds(): Map<String, String> {
+        if (categoryIdsByName.isEmpty()) loadCategories()
+        return categoryIdsByName
+    }
+
+    private suspend fun loadAddresses(): List<AddressDto> =
+        when (val response = shopApi.getAddresses()) {
+            is RemoteResult.Success -> response.data
+            is RemoteResult.Error -> emptyList()
+        }
 
     private fun String.toAddressRequest(): UpsertAddressRequest {
         val normalized = trim()
@@ -184,6 +204,12 @@ class BackendShopRepository(
             house = "1",
         )
     }
+
+    private fun AddressDto.toText(): String =
+        listOf(city, street, house, apartment)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
 }
 
 private fun ShopPaymentMethod.toBackend(): String =

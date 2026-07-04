@@ -20,6 +20,9 @@ class ProfileApi internal constructor(
     suspend fun createAddress(request: UpsertAddressRequest): RemoteResult<AddressDto> =
         postRequest.post(path = ApiRoute.ADDRESSES, body = request, requiresAuth = true)
 
+    suspend fun getAddresses(): RemoteResult<List<AddressDto>> =
+        getRequest.get(path = ApiRoute.ADDRESSES, requiresAuth = true)
+
     suspend fun getPinDevices(): RemoteResult<List<DevicePinDto>> =
         getRequest.get(path = "${ApiRoute.AUTH}/pin/devices", requiresAuth = true)
 }

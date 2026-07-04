@@ -22,6 +22,10 @@ import kotlin.test.assertTrue
 class ApplicationTest {
     private val json = Json { ignoreUnknownKeys = true }
 
+    init {
+        System.setProperty("shopkmp.auth.backend", "local")
+    }
+
     @Test
     fun publicCatalogEndpointsReturnSeededData() = testApplication {
         application { module() }

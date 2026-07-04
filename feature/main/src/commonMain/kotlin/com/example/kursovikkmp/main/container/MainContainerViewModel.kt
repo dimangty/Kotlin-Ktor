@@ -30,7 +30,7 @@ class MainContainerViewModel(
     BaseViewModel<MainContainerUiEvent, MainContainerState>(MainContainerState()) {
 
     init {
-        updateState { buildState(this) }
+        updateStateSuspend { buildState(this) }
     }
 
     override fun initTopBarState(): suspend EpsTopBarState.() -> EpsTopBarState = {
@@ -39,68 +39,73 @@ class MainContainerViewModel(
 
     override fun processUiEvent(event: MainContainerUiEvent) {
         when (event) {
-            is MainContainerUiEvent.OnTabSelected -> updateState {
+            is MainContainerUiEvent.OnTabSelected -> updateStateSuspend {
                 buildState(copy(selectedTab = event.tab, selectedProductId = null, isEditingProfile = false, isOrderHistoryOpen = false, isDevicesOpen = false))
             }
-            is MainContainerUiEvent.OnProductSelected -> updateState {
+            is MainContainerUiEvent.OnProductSelected -> updateStateSuspend {
                 buildState(copy(selectedProductId = event.productId, detailsQuantity = 1))
             }
-            MainContainerUiEvent.OnDetailsBackClicked -> updateState {
+            MainContainerUiEvent.OnDetailsBackClicked -> updateStateSuspend {
                 buildState(copy(selectedProductId = null))
             }
-            MainContainerUiEvent.OnDetailsQuantityDecreaseClicked -> updateState {
+            MainContainerUiEvent.OnDetailsQuantityDecreaseClicked -> updateStateSuspend {
                 buildState(copy(detailsQuantity = (detailsQuantity - 1).coerceAtLeast(1)))
             }
-            MainContainerUiEvent.OnDetailsQuantityIncreaseClicked -> updateState {
+            MainContainerUiEvent.OnDetailsQuantityIncreaseClicked -> updateStateSuspend {
                 val stock = shopRepository.getProduct(selectedProductId.orEmpty())?.stock ?: detailsQuantity
                 buildState(copy(detailsQuantity = (detailsQuantity + 1).coerceAtMost(stock)))
             }
-            MainContainerUiEvent.OnAddToCartClicked -> updateState {
-                val productId = selectedProductId ?: return@updateState this
-                shopRepository.addToCart(productId = productId, quantity = detailsQuantity)
-                buildState(
-                    copy(
-                        selectedProductId = null,
-                        selectedTab = MainTab.Cart,
-                        detailsQuantity = 1,
-                    ),
-                )
+            MainContainerUiEvent.OnAddToCartClicked -> updateStateSuspend {
+                val productId = selectedProductId ?: return@updateStateSuspend this
+                val added = shopRepository.addToCart(productId = productId, quantity = detailsQuantity)
+                if (added) {
+                    buildState(
+                        copy(
+                            selectedProductId = null,
+                            selectedTab = MainTab.Cart,
+                            detailsQuantity = 1,
+                            checkoutStatusMessage = null,
+                        ),
+                    )
+                } else {
+                    buildState(copy(checkoutStatusMessage = "Не удалось добавить товар в корзину"))
+                }
             }
-            is MainContainerUiEvent.OnHomeSearchChanged -> updateState {
+            is MainContainerUiEvent.OnHomeSearchChanged -> updateStateSuspend {
                 buildState(copy(catalogQuery = event.value, selectedTab = MainTab.Catalog, checkoutStatusMessage = null))
             }
-            is MainContainerUiEvent.OnCatalogQueryChanged -> updateState {
+            is MainContainerUiEvent.OnCatalogQueryChanged -> updateStateSuspend {
                 buildState(copy(catalogQuery = event.value, checkoutStatusMessage = null))
             }
-            is MainContainerUiEvent.OnCategorySelected -> updateState {
+            is MainContainerUiEvent.OnCategorySelected -> updateStateSuspend {
                 buildState(copy(selectedCategory = event.value, selectedTab = MainTab.Catalog))
             }
-            is MainContainerUiEvent.OnCartQuantityChanged -> updateState {
-                shopRepository.setCartQuantity(productId = event.productId, quantity = event.quantity)
-                buildState(copy(checkoutStatusMessage = null))
+            is MainContainerUiEvent.OnCartQuantityChanged -> updateStateSuspend {
+                val updated = shopRepository.setCartQuantity(productId = event.productId, quantity = event.quantity)
+                buildState(copy(checkoutStatusMessage = if (updated) null else "Не удалось обновить корзину"))
             }
-            is MainContainerUiEvent.OnCheckoutAddressChanged -> updateState {
+            is MainContainerUiEvent.OnCheckoutAddressChanged -> updateStateSuspend {
                 buildState(copy(checkoutAddress = event.value, checkoutStatusMessage = null))
             }
-            is MainContainerUiEvent.OnPaymentMethodSelected -> updateState {
+            is MainContainerUiEvent.OnPaymentMethodSelected -> updateStateSuspend {
                 buildState(copy(paymentMethod = event.value, checkoutStatusMessage = null))
             }
-            MainContainerUiEvent.OnCheckoutClicked -> updateState {
+            MainContainerUiEvent.OnCheckoutClicked -> updateStateSuspend {
                 val order = shopRepository.checkout(
                     address = checkoutAddress,
                     paymentMethod = paymentMethod.toPaymentMethod(),
                 )
                 if (order == null) {
-                    buildState(this)
+                    buildState(copy(checkoutStatusMessage = "Не удалось оформить заказ"))
                 } else {
                     buildState(
                         copy(
-                            checkoutStatusMessage = "Заказ #${order.number} создан. Статус: CREATED",
+                            checkoutStatusMessage = "Заказ #${order.number} создан, оплата подтверждена",
                         ),
                     )
                 }
             }
-            MainContainerUiEvent.OnEditProfileClicked -> updateState {
+            MainContainerUiEvent.OnEditProfileClicked -> updateStateSuspend {
                 val profile = profileRepository.getProfile()
                 buildState(
                     copy(
@@ -111,35 +116,35 @@ class MainContainerViewModel(
                     ),
                 )
             }
-            MainContainerUiEvent.OnEditProfileBackClicked -> updateState {
+            MainContainerUiEvent.OnEditProfileBackClicked -> updateStateSuspend {
                 buildState(copy(isEditingProfile = false))
             }
-            MainContainerUiEvent.OnOrderHistoryClicked -> updateState {
+            MainContainerUiEvent.OnOrderHistoryClicked -> updateStateSuspend {
                 buildState(copy(isOrderHistoryOpen = true))
             }
-            MainContainerUiEvent.OnOrderHistoryBackClicked -> updateState {
+            MainContainerUiEvent.OnOrderHistoryBackClicked -> updateStateSuspend {
                 buildState(copy(isOrderHistoryOpen = false))
             }
-            MainContainerUiEvent.OnDevicesClicked -> updateState {
+            MainContainerUiEvent.OnDevicesClicked -> updateStateSuspend {
                 buildState(copy(isDevicesOpen = true))
             }
-            MainContainerUiEvent.OnDevicesBackClicked -> updateState {
+            MainContainerUiEvent.OnDevicesBackClicked -> updateStateSuspend {
                 buildState(copy(isDevicesOpen = false))
             }
-            is MainContainerUiEvent.OnDeviceRevokeClicked -> updateState {
+            is MainContainerUiEvent.OnDeviceRevokeClicked -> updateStateSuspend {
                 authService.revokePinDevice(event.deviceId)
                 buildState(this)
             }
-            is MainContainerUiEvent.OnEditProfileNameChanged -> updateState {
+            is MainContainerUiEvent.OnEditProfileNameChanged -> updateStateSuspend {
                 buildState(copy(editProfileName = event.value))
             }
-            is MainContainerUiEvent.OnEditProfilePhoneChanged -> updateState {
+            is MainContainerUiEvent.OnEditProfilePhoneChanged -> updateStateSuspend {
                 buildState(copy(editProfilePhone = event.value))
             }
-            is MainContainerUiEvent.OnEditProfileAddressChanged -> updateState {
+            is MainContainerUiEvent.OnEditProfileAddressChanged -> updateStateSuspend {
                 buildState(copy(editProfileAddress = event.value))
             }
-            MainContainerUiEvent.OnSaveProfileClicked -> updateState {
+            MainContainerUiEvent.OnSaveProfileClicked -> updateStateSuspend {
                 profileRepository.updateProfile(
                     fullName = editProfileName,
                     phone = editProfilePhone,
@@ -154,15 +159,22 @@ class MainContainerViewModel(
         }
     }
 
-    private fun buildState(source: MainContainerState): MainContainerState {
+    private suspend fun buildState(source: MainContainerState): MainContainerState {
+        val categories = shopRepository.getCategories()
+        val selectedCategoryFilter = source.selectedCategory.takeIf { it != ALL_CATEGORY }
+        val catalogSourceProducts = shopRepository.getProducts(
+            query = source.catalogQuery,
+            category = selectedCategoryFilter,
+        )
         val productUiStates = shopRepository.getProducts().map { product ->
             product.toUiState(
                 cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
             )
         }
-        val catalogProducts = productUiStates.filter { product ->
-            (source.selectedCategory == ALL_CATEGORY || product.category == source.selectedCategory) &&
-                    product.name.contains(source.catalogQuery, ignoreCase = true)
+        val catalogProducts = catalogSourceProducts.map { product ->
+            product.toUiState(
+                cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
+            )
         }
         val selectedProduct = productUiStates.firstOrNull { it.id == source.selectedProductId }
         val cartItems = shopRepository.getCartItems().map { item ->
@@ -186,7 +198,6 @@ class MainContainerViewModel(
         }
         val cartTotal = cartItems.sumOf { item -> item.product.price * item.quantity }
         val cartQuantities = cartItems.associate { item -> item.product.id to item.quantity }
-        val categories = shopRepository.getCategories()
         val profile = profileRepository.getProfile()
         val devices = authService.getPinDevices().map { device ->
             DeviceUiState(
