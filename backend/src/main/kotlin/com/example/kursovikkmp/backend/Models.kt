@@ -1,0 +1,353 @@
+package com.example.kursovikkmp.backend
+
+import io.ktor.http.HttpStatusCode
+import java.math.BigDecimal
+import kotlinx.serialization.Serializable
+
+internal class ApiException(
+    val status: HttpStatusCode,
+    val code: String,
+    override val message: String,
+    val details: Map<String, String>? = null,
+) : RuntimeException(message)
+
+@Serializable
+internal data class ApiErrorResponse(val error: ApiError)
+
+@Serializable
+internal data class ApiError(
+    val code: String,
+    val message: String,
+    val traceId: String,
+    val details: Map<String, String>? = null,
+)
+
+@Serializable
+internal data class RegisterRequest(val email: String, val password: String, val fullName: String, val phone: String)
+
+@Serializable
+internal data class LoginRequest(val email: String, val password: String)
+
+@Serializable
+internal data class RefreshRequest(val refreshToken: String)
+
+@Serializable
+internal data class LogoutRequest(val refreshToken: String? = null)
+
+@Serializable
+internal data class TokenResponse(val userId: String, val accessToken: String, val refreshToken: String, val expiresIn: Int)
+
+@Serializable
+internal data class PinSetRequest(val deviceId: String, val deviceName: String, val pin: String)
+
+@Serializable
+internal data class PinLoginRequest(val deviceId: String, val pin: String)
+
+@Serializable
+internal data class PinChangeRequest(val deviceId: String, val currentPin: String, val newPin: String)
+
+@Serializable
+internal data class DevicePinDto(
+    val deviceId: String,
+    val deviceName: String,
+    val createdAt: String,
+    val lastUsedAt: String,
+    val lockedUntil: String?,
+)
+
+@Serializable
+internal data class UserDto(
+    val id: String,
+    val email: String,
+    val fullName: String,
+    val phone: String,
+    val avatarUrl: String?,
+    val defaultAddressId: String?,
+    val createdAt: String,
+)
+
+@Serializable
+internal data class UpdateProfileRequest(
+    val fullName: String,
+    val phone: String,
+    val defaultAddressId: String? = null,
+    val email: String? = null,
+)
+
+@Serializable
+internal data class AvatarRequest(val avatarUrl: String)
+
+@Serializable
+internal data class ChangePasswordRequest(val oldPassword: String, val newPassword: String)
+
+@Serializable
+internal data class CategoryDto(val id: String, val name: String, val parentId: String?, val iconUrl: String, val sortOrder: Int)
+
+@Serializable
+internal data class ProductDto(
+    val id: String,
+    val categoryId: String,
+    val name: String,
+    val description: String,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val price: BigDecimal,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val discountPrice: BigDecimal?,
+    val stock: Int,
+    val rating: Double,
+    val imageUrls: List<String>,
+    val isActive: Boolean,
+)
+
+@Serializable
+internal data class ProductSummaryDto(
+    val id: String,
+    val name: String,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val price: BigDecimal,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val discountPrice: BigDecimal?,
+    val rating: Double,
+    val imageUrls: List<String>,
+)
+
+@Serializable
+internal data class PageResponse<T>(val items: List<T>, val page: Int, val size: Int, val totalPages: Int, val totalItems: Int)
+
+@Serializable
+internal data class StockPatchRequest(val delta: Int)
+
+@Serializable
+internal data class AddCartItemRequest(val productId: String, val quantity: Int)
+
+@Serializable
+internal data class UpdateCartItemRequest(val quantity: Int)
+
+@Serializable
+internal data class CartDto(
+    val id: String,
+    val userId: String,
+    val items: List<CartItemDto>,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val totalAmount: BigDecimal,
+    val updatedAt: String,
+)
+
+@Serializable
+internal data class CartItemDto(
+    val productId: String,
+    val productName: String,
+    val quantity: Int,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val priceSnapshot: BigDecimal,
+    val imageUrl: String?,
+)
+
+@Serializable
+internal enum class OrderStatus { CREATED, PAID, ASSEMBLING, DELIVERING, COMPLETED, CANCELLED }
+
+@Serializable
+internal enum class PaymentMethod { CARD, SBP, ON_DELIVERY }
+
+@Serializable
+internal data class CreateOrderRequest(val deliveryAddressId: String, val paymentMethod: PaymentMethod, val comment: String? = null)
+
+@Serializable
+internal data class OrderDto(
+    val id: String,
+    val number: Int,
+    val userId: String,
+    val status: OrderStatus,
+    val items: List<OrderItemDto>,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val totalAmount: BigDecimal,
+    val deliveryAddressId: String,
+    val paymentId: String?,
+    val createdAt: String,
+    val comment: String?,
+)
+
+@Serializable
+internal data class OrderItemDto(
+    val productId: String,
+    val productName: String,
+    val quantity: Int,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val priceSnapshot: BigDecimal,
+)
+
+@Serializable
+internal data class AddressDto(
+    val id: String,
+    val userId: String,
+    val city: String,
+    val street: String,
+    val house: String,
+    val apartment: String,
+    val comment: String?,
+)
+
+@Serializable
+internal data class UpsertAddressRequest(
+    val city: String,
+    val street: String,
+    val house: String,
+    val apartment: String = "",
+    val comment: String? = null,
+)
+
+@Serializable
+internal enum class PaymentStatus { PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED }
+
+@Serializable
+internal data class PaymentDto(
+    val id: String,
+    val orderId: String,
+    val method: PaymentMethod,
+    val status: PaymentStatus,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val amount: BigDecimal,
+    val transactionId: String?,
+)
+
+@Serializable
+internal data class PaymentConfirmResponse(val paymentId: String, val status: PaymentStatus, val paymentUrl: String?)
+
+@Serializable
+internal enum class PaymentWebhookStatus { CAPTURED, FAILED }
+
+@Serializable
+internal data class PaymentWebhookRequest(val paymentId: String, val status: PaymentWebhookStatus, val transactionId: String? = null)
+
+@Serializable
+internal data class ReviewDto(
+    val id: String,
+    val userId: String,
+    val authorName: String,
+    val productId: String,
+    val rating: Int,
+    val text: String,
+    val createdAt: String,
+)
+
+@Serializable
+internal data class CreateReviewRequest(val rating: Int, val text: String)
+
+@Serializable
+internal data class UserRecord(
+    val id: String,
+    val email: String,
+    val passwordHash: String,
+    val fullName: String,
+    val phone: String,
+    val avatarUrl: String?,
+    val defaultAddressId: String?,
+    val createdAt: String,
+    val isAdmin: Boolean,
+) {
+    fun toDto() = UserDto(id, email, fullName, phone, avatarUrl, defaultAddressId, createdAt)
+}
+
+@Serializable
+internal data class ProductRecord(
+    val id: String,
+    val categoryId: String,
+    val name: String,
+    val description: String,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val price: BigDecimal,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val discountPrice: BigDecimal?,
+    val stock: Int,
+    val rating: Double,
+    val imageUrls: List<String>,
+    val isActive: Boolean,
+    val soldLast30Days: Int,
+) {
+    fun salePrice(): BigDecimal = discountPrice ?: price
+    fun toDto() = ProductDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, isActive)
+    fun toSummaryDto() = ProductSummaryDto(id, name, price, discountPrice, rating, imageUrls)
+}
+
+@Serializable
+internal data class DevicePinRecord(
+    val userId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val pinHash: String,
+    val failedAttempts: Int,
+    val lockCount: Int,
+    val lockedUntil: String?,
+    val createdAt: String,
+    val lastUsedAt: String,
+)
+
+@Serializable
+internal data class AddressRecord(
+    val id: String,
+    val userId: String,
+    val city: String,
+    val street: String,
+    val house: String,
+    val apartment: String,
+    val comment: String?,
+) {
+    fun toDto() = AddressDto(id, userId, city, street, house, apartment, comment)
+}
+
+@Serializable
+internal data class OrderRecord(
+    val id: String,
+    val number: Int,
+    val userId: String,
+    val status: OrderStatus,
+    val items: List<OrderItemDto>,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val totalAmount: BigDecimal,
+    val deliveryAddressId: String,
+    val paymentId: String?,
+    val createdAt: String,
+    val comment: String?,
+) {
+    fun toDto() = OrderDto(id, number, userId, status, items, totalAmount, deliveryAddressId, paymentId, createdAt, comment)
+}
+
+@Serializable
+internal data class PaymentRecord(
+    val id: String,
+    val orderId: String,
+    val userId: String,
+    val method: PaymentMethod,
+    val status: PaymentStatus,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val amount: BigDecimal,
+    val transactionId: String?,
+) {
+    fun toDto() = PaymentDto(id, orderId, method, status, amount, transactionId)
+}
+
+@Serializable
+internal data class ReviewRecord(
+    val id: String,
+    val userId: String,
+    val productId: String,
+    val rating: Int,
+    val text: String,
+    val createdAt: String,
+) {
+    fun toDto(authorName: String) = ReviewDto(id, userId, authorName, productId, rating, text, createdAt)
+}
+
+private object BigDecimalAsStringSerializer : kotlinx.serialization.KSerializer<BigDecimal> {
+    override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor(
+        "BigDecimalAsString",
+        kotlinx.serialization.descriptors.PrimitiveKind.STRING,
+    )
+
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: BigDecimal) {
+        encoder.encodeString(value.stripTrailingZeros().toPlainString())
+    }
+
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): BigDecimal =
+        decoder.decodeString().toBigDecimal()
+}

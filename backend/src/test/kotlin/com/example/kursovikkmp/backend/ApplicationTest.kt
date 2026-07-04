@@ -2,7 +2,6 @@ package com.example.kursovikkmp.backend
 
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
-import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -116,6 +115,7 @@ class ApplicationTest {
 
     @Test
     fun protectedEndpointsRejectMissingBearerTokenAndAdminRoutesCheckRole() = testApplication {
+        System.setProperty("shopkmp.admin.emails", "admin@example.com")
         application { module() }
 
         val unauthorized = client.get("/api/v1/cart")
@@ -180,13 +180,9 @@ class ApplicationTest {
         path: String,
         body: String,
         bearerToken: String,
-        admin: Boolean = false,
     ) = patch(path) {
         contentType(ContentType.Application.Json)
         bearerAuth(bearerToken)
-        if (admin) {
-            header("X-ShopKMP-Role", "admin")
-        }
         setBody(body)
     }
 
