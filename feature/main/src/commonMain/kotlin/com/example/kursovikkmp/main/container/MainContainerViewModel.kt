@@ -377,6 +377,8 @@ class MainContainerViewModel(
             number = number,
             status = status.title,
             total = formatRub(totalRub),
+            deliveryAddress = deliveryAddress,
+            paymentMethod = paymentMethod.title,
             color = status.color,
         )
 
@@ -426,6 +428,13 @@ class MainContainerViewModel(
             "СБП" -> ShopPaymentMethod.Sbp
             "При получении" -> ShopPaymentMethod.OnDelivery
             else -> ShopPaymentMethod.Card
+        }
+
+    private val ShopPaymentMethod.title: String
+        get() = when (this) {
+            ShopPaymentMethod.Card -> "Карта"
+            ShopPaymentMethod.Sbp -> "СБП"
+            ShopPaymentMethod.OnDelivery -> "При получении"
         }
 
     companion object {

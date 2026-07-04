@@ -16,9 +16,10 @@ services:
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_REALM: shopkmp
       OPENSEARCH_URL: http://opensearch:9200
+      ACCESS_LOG_PATH: /var/log/shopkmp/shopkmp.access.log
     volumes:
-      # nginx пишет JSON-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
-      - app_logs:/var/log/nginx
+      # Ktor backend пишет JSON access-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
+      - app_logs:/var/log/shopkmp
     depends_on:
       postgres:
         condition: service_healthy
@@ -152,7 +153,7 @@ services:
     volumes:
       - ./docker/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./docker/fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf:ro
-      - app_logs:/var/log/nginx:ro
+      - app_logs:/var/log/shopkmp:ro
     depends_on:
       opensearch:
         condition: service_healthy

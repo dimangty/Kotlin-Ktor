@@ -589,17 +589,18 @@ PIN-код проверяется на backend и привязан к паре �
 
 В репозитории подготовлены:
 
-- `Dockerfile` для контейнера приложения-заглушки;
+- `backend` — Kotlin/JVM backend-модуль на Ktor + Netty;
+- `Dockerfile` для контейнера backend API;
 - `docker-compose.yml` для локального окружения проекта;
 - сервисы `postgres`, `keycloak-db`, `keycloak`, `opensearch`, `opensearch-dashboards`, `fluent-bit`.
 
-Контейнер `app` в рамках ДЗ поднимает легковесную заглушку с endpoint `GET /health` и страницей состояния окружения. Это позволяет проверить инфраструктуру до появления полноценного backend-модуля. Заглушка пишет access-логи в формате JSON, которые **Fluent Bit** читает и отправляет в **OpenSearch** (индекс `shopkmp-logs-*`) — так демонстрируется рабочий конвейер мониторинга (аналог ELK: сбор → хранение → визуализация).
+Контейнер `app` поднимает реальный Kotlin backend на Ktor с endpoint `GET /health` и REST API `/api/v1` по контракту выше: auth/PIN, профиль, категории, товары, корзина, заказы, адреса, платежи и отзывы. Для локального демонстрационного запуска состояние хранится в памяти процесса, а access-логи пишутся в JSON-файл, который **Fluent Bit** читает и отправляет в **OpenSearch** (индекс `shopkmp-logs-*`) — так демонстрируется рабочий конвейер мониторинга (аналог ELK: сбор → хранение → визуализация).
 
 ### Порты локального окружения
 
 | Сервис | URL / порт | Назначение |
 | --- | --- | --- |
-| App stub | `http://localhost:8080` | Демонстрационный контейнер приложения |
+| Backend API | `http://localhost:8080` | Kotlin/Ktor REST API |
 | PostgreSQL (app) | `localhost:5432` | Основная БД |
 | PostgreSQL (Keycloak) | внутренний | Хранилище Keycloak |
 | Keycloak | `http://localhost:8180` | Авторизация пользователей |
@@ -610,20 +611,29 @@ PIN-код проверяется на backend и привязан к паре �
 ### Запуск
 
 ```bash
+# Быстрая проверка backend без Docker
+./gradlew :backend:installDist
+PORT=8080 ACCESS_LOG_PATH=/tmp/shopkmp.access.log backend/build/install/backend/bin/backend
+
 # Linux: OpenSearch требует увеличенного лимита карт памяти
 sudo sysctl -w vm.max_map_count=262144
 
+# Полный инфраструктурный контур
 docker compose up --build
 ```
 
-Проверка конвейера логов: открыть несколько раз `http://localhost:8080`, затем в
+Проверка backend:
+
+```bash
+curl http://localhost:8080/health
+curl http://localhost:8080/api/v1/categories
+curl http://localhost:8080/api/v1/products
+```
+
+Проверка конвейера логов: вызвать несколько раз `http://localhost:8080/health`, затем в
 OpenSearch Dashboards (`http://localhost:5601`) создать index pattern `shopkmp-logs-*`
 и увидеть access-логи приложения. Либо проверить напрямую:
 
 ```bash
 curl "http://localhost:9200/_cat/indices?v" | grep shopkmp-logs
 ```
-
-### Дальнейший шаг после ДЗ
-
-Следующим этапом в этот же контур можно добавить реальный Kotlin backend, заменив заглушку `app` на API-модуль без изменения остальных инфраструктурных сервисов.

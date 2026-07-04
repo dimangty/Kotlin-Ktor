@@ -21,6 +21,9 @@ kotlin {
             implementation(project(":feature:home:home-domain"))
             implementation(libs.koin.core)
         }
+        commonTest.dependencies {
+            implementation(libs.kotlin.test)
+        }
     }
 }
 

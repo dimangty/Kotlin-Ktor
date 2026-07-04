@@ -107,6 +107,8 @@ data class OrderUiState(
     val number: Int,
     val status: String,
     val total: String,
+    val deliveryAddress: String,
+    val paymentMethod: String,
     val color: Color,
 )
 

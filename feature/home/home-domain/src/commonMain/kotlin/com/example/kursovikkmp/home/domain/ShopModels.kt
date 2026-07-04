@@ -35,4 +35,6 @@ data class ShopOrder(
     val number: Int,
     val status: ShopOrderStatus,
     val totalRub: Int,
+    val deliveryAddress: String,
+    val paymentMethod: ShopPaymentMethod,
 )

@@ -60,6 +60,8 @@ class InMemoryShopRepository : ShopRepository {
             number = nextOrderNumber++,
             status = ShopOrderStatus.Created,
             totalRub = getCartItems().sumOf { it.totalRub },
+            deliveryAddress = address.trim(),
+            paymentMethod = paymentMethod,
         )
         createdOrders.add(0, order)
         cart.clear()
@@ -76,9 +78,9 @@ class InMemoryShopRepository : ShopRepository {
         )
 
         private val initialOrders = listOf(
-            ShopOrder(1042, ShopOrderStatus.Delivering, 11_480),
-            ShopOrder(1038, ShopOrderStatus.Completed, 7_990),
-            ShopOrder(1031, ShopOrderStatus.Cancelled, 2_490),
+            ShopOrder(1042, ShopOrderStatus.Delivering, 11_480, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.Card),
+            ShopOrder(1038, ShopOrderStatus.Completed, 7_990, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.Sbp),
+            ShopOrder(1031, ShopOrderStatus.Cancelled, 2_490, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.OnDelivery),
         )
     }
 }

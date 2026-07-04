@@ -29,6 +29,7 @@ dependencyResolutionManagement {
 }
 
 include(":composeApp")
+include(":backend")
 
 include(":core:common")
 include(":core:database")

@@ -67,6 +67,8 @@ internal fun OrderUiState.toOrderRowState(cardState: EpsCardState): EpsOrderRowS
         number = number,
         status = status,
         total = total,
+        deliveryAddress = deliveryAddress,
+        paymentMethod = paymentMethod,
         statusColor = color,
         cardState = cardState,
     )
