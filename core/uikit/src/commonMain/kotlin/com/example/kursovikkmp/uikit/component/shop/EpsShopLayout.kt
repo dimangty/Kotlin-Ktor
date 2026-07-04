@@ -119,9 +119,13 @@ fun EpsCartTotal(
     )
 }
 
-data class EpsProfileActionsState(
-    val titles: List<String>,
+data class EpsProfileActionState(
+    val title: String,
     val cardState: EpsCardState,
+)
+
+data class EpsProfileActionsState(
+    val actions: List<EpsProfileActionState>,
 )
 
 @Composable
@@ -130,11 +134,11 @@ fun EpsProfileActions(
     modifier: Modifier = Modifier,
 ) {
     androidx.compose.foundation.layout.Column(modifier = modifier.fillMaxWidth()) {
-        state.titles.forEachIndexed { index, title ->
+        state.actions.forEachIndexed { index, action ->
             if (index > 0) {
                 EpsSpacer(EpsSpacerState.height(10.dp))
             }
-            EpsProfileAction(title = title, cardState = state.cardState)
+            EpsProfileAction(title = action.title, cardState = action.cardState)
         }
     }
 }

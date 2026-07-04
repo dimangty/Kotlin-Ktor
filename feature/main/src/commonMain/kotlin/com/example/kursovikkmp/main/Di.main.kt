@@ -4,6 +4,7 @@ import com.example.kursovikkmp.home.data.moduleHomeData
 import com.example.kursovikkmp.home.domain.moduleHomeDomain
 import com.example.kursovikkmp.main.container.CartViewModel
 import com.example.kursovikkmp.main.container.CatalogViewModel
+import com.example.kursovikkmp.main.container.DeviceListViewModel
 import com.example.kursovikkmp.main.container.EditProfileViewModel
 import com.example.kursovikkmp.main.container.HomeViewModel
 import com.example.kursovikkmp.main.container.MainContainerScreen
@@ -24,6 +25,7 @@ val moduleMain = module {
     viewModelOf(::HomeViewModel)
     viewModelOf(::CatalogViewModel)
     viewModelOf(::CartViewModel)
+    viewModelOf(::DeviceListViewModel)
     viewModelOf(::ProductDetailsViewModel)
     viewModelOf(::ProfileViewModel)
     viewModelOf(::EditProfileViewModel)

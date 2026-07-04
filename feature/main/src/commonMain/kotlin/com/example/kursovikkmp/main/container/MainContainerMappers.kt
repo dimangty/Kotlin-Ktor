@@ -7,12 +7,15 @@ import com.example.kursovikkmp.uikit.component.shop.EpsCartEmptyState
 import com.example.kursovikkmp.uikit.component.shop.EpsCartItemState
 import com.example.kursovikkmp.uikit.component.shop.EpsCartTotalState
 import com.example.kursovikkmp.uikit.component.shop.EpsCatalogContentState
+import com.example.kursovikkmp.uikit.component.shop.EpsDeviceListContentState
+import com.example.kursovikkmp.uikit.component.shop.EpsDeviceRowState
 import com.example.kursovikkmp.uikit.component.shop.EpsEditAvatarState
 import com.example.kursovikkmp.uikit.component.shop.EpsEditProfileContentState
 import com.example.kursovikkmp.uikit.component.shop.EpsHomeContentState
 import com.example.kursovikkmp.uikit.component.shop.EpsOrderRowState
 import com.example.kursovikkmp.uikit.component.shop.EpsOrderHistoryContentState
 import com.example.kursovikkmp.uikit.component.shop.EpsPaymentSelectorState
+import com.example.kursovikkmp.uikit.component.shop.EpsProfileActionState
 import com.example.kursovikkmp.uikit.component.shop.EpsProductDetailsContentState
 import com.example.kursovikkmp.uikit.component.shop.EpsProductDetailsState
 import com.example.kursovikkmp.uikit.component.shop.EpsProductState
@@ -66,6 +69,15 @@ internal fun OrderUiState.toOrderRowState(cardState: EpsCardState): EpsOrderRowS
         total = total,
         statusColor = color,
         cardState = cardState,
+    )
+
+internal fun DeviceUiState.toDeviceRowState(): EpsDeviceRowState =
+    EpsDeviceRowState(
+        name = name,
+        subtitle = "Последний вход: $lastUsedText",
+        currentLabel = if (isCurrent) "Текущее" else null,
+        cardState = cardState,
+        revokeButtonState = revokeButtonState,
     )
 
 internal fun MainContainerState.toHomeContentState(): EpsHomeContentState =
@@ -141,8 +153,11 @@ internal fun MainContainerState.toProfileContentState(): EpsProfileContentState 
         addressFieldState = EpsProfileFieldState("Адрес доставки", profileAddress),
         orderHistoryButtonState = orderHistoryButtonState,
         actionsState = EpsProfileActionsState(
-            titles = listOf("Сменить PIN-код", "Мои устройства", "Уведомления"),
-            cardState = profileActionCardState,
+            actions = listOf(
+                EpsProfileActionState("Сменить PIN-код", profileActionCardState),
+                EpsProfileActionState("Мои устройства", profileActionCardState),
+                EpsProfileActionState("Уведомления", profileActionCardState),
+            ),
         ),
         logoutButtonState = profileLogoutButtonState,
     )
@@ -154,6 +169,20 @@ internal fun MainContainerState.toOrderHistoryContentState(): EpsOrderHistoryCon
             backButtonState = orderHistoryBackButtonState,
         ),
         orders = orders.map { it.toOrderRowState(orderCardState) },
+    )
+
+internal fun MainContainerState.toDeviceListContentState(): EpsDeviceListContentState =
+    EpsDeviceListContentState(
+        headerState = EpsScreenHeaderState(
+            title = "Мои устройства",
+            backButtonState = devicesBackButtonState,
+        ),
+        devices = devices.map { it.toDeviceRowState() },
+        emptyState = EpsCartEmptyState(
+            title = "PIN не настроен",
+            subtitle = "Создайте PIN-код, чтобы входить быстрее на этом устройстве.",
+            cardState = emptyDevicesCardState,
+        ),
     )
 
 internal fun MainContainerState.toEditProfileContentState(): EpsEditProfileContentState =

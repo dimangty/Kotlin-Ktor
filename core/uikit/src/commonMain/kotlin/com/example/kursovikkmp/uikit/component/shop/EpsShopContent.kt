@@ -61,6 +61,12 @@ data class EpsOrderHistoryContentState(
     val orders: List<EpsOrderRowState>,
 )
 
+data class EpsDeviceListContentState(
+    val headerState: EpsScreenHeaderState,
+    val devices: List<EpsDeviceRowState>,
+    val emptyState: EpsCartEmptyState,
+)
+
 data class EpsEditProfileContentState(
     val headerState: EpsScreenHeaderState,
     val avatarState: EpsEditAvatarState,

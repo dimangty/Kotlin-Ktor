@@ -48,4 +48,8 @@ enum class PinScreenMode(
         title = "Введите PIN-код",
         subtitle = "Иван, с возвращением!",
     ),
+    Change(
+        title = "Смените PIN-код",
+        subtitle = "Введите новый PIN для быстрого входа",
+    ),
 }

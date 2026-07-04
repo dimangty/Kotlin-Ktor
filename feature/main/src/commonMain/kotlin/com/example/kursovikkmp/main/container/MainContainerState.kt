@@ -23,6 +23,7 @@ data class MainContainerState(
     val selectedProductId: String? = null,
     val isEditingProfile: Boolean = false,
     val isOrderHistoryOpen: Boolean = false,
+    val isDevicesOpen: Boolean = false,
     val catalogQuery: String = "",
     val selectedCategory: String = "Все",
     val cart: Map<String, Int> = emptyMap(),
@@ -68,6 +69,9 @@ data class MainContainerState(
     val orderHistoryButtonState: EpsButtonState = EpsButtonState(),
     val orderHistoryBackButtonState: EpsButtonState = EpsButtonState(),
     val orders: List<OrderUiState> = emptyList(),
+    val devicesBackButtonState: EpsButtonState = EpsButtonState(),
+    val devices: List<DeviceUiState> = emptyList(),
+    val emptyDevicesCardState: EpsCardState = EpsCardState(),
     val profileActionCardState: EpsCardState = EpsCardState(),
     val orderCardState: EpsCardState = EpsCardState(),
     val editBackButtonState: EpsButtonState = EpsButtonState(),
@@ -104,4 +108,13 @@ data class OrderUiState(
     val status: String,
     val total: String,
     val color: Color,
+)
+
+data class DeviceUiState(
+    val id: String,
+    val name: String,
+    val lastUsedText: String,
+    val isCurrent: Boolean,
+    val cardState: EpsCardState,
+    val revokeButtonState: EpsButtonState,
 )

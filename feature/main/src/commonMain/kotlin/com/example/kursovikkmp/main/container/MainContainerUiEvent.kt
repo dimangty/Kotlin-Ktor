@@ -20,6 +20,9 @@ sealed interface MainContainerUiEvent : UiEvent {
     data object OnEditProfileBackClicked : MainContainerUiEvent
     data object OnOrderHistoryClicked : MainContainerUiEvent
     data object OnOrderHistoryBackClicked : MainContainerUiEvent
+    data object OnDevicesClicked : MainContainerUiEvent
+    data object OnDevicesBackClicked : MainContainerUiEvent
+    data class OnDeviceRevokeClicked(val deviceId: String) : MainContainerUiEvent
     data class OnEditProfileNameChanged(val value: String) : MainContainerUiEvent
     data class OnEditProfilePhoneChanged(val value: String) : MainContainerUiEvent
     data class OnEditProfileAddressChanged(val value: String) : MainContainerUiEvent

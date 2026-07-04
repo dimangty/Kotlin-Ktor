@@ -18,5 +18,8 @@ sealed class NavigationAction : NavKey {
     data object NavigateToPinLogin : NavigationAction()
 
     @Serializable
+    data object NavigateToChangePin : NavigationAction()
+
+    @Serializable
     data object NavigateToMain : NavigationAction()
 }

@@ -3,6 +3,7 @@ package com.example.kursovikkmp.main.container
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
+import com.example.kursovikkmp.auth.domain.AuthService
 import com.example.kursovikkmp.home.domain.ShopOrder
 import com.example.kursovikkmp.home.domain.ShopOrderStatus
 import com.example.kursovikkmp.home.domain.ShopPaymentMethod
@@ -22,6 +23,7 @@ import com.example.kursovikkmp.uikit.component.textfield.defaulttextfield.EpsTex
 import com.example.kursovikkmp.uikit.component.topbar.EpsTopBarState
 
 class MainContainerViewModel(
+    private val authService: AuthService,
     private val shopRepository: ShopRepository,
     private val profileRepository: ProfileRepository,
 ) :
@@ -38,7 +40,7 @@ class MainContainerViewModel(
     override fun processUiEvent(event: MainContainerUiEvent) {
         when (event) {
             is MainContainerUiEvent.OnTabSelected -> updateState {
-                buildState(copy(selectedTab = event.tab, selectedProductId = null, isEditingProfile = false, isOrderHistoryOpen = false))
+                buildState(copy(selectedTab = event.tab, selectedProductId = null, isEditingProfile = false, isOrderHistoryOpen = false, isDevicesOpen = false))
             }
             is MainContainerUiEvent.OnProductSelected -> updateState {
                 buildState(copy(selectedProductId = event.productId, detailsQuantity = 1))
@@ -118,6 +120,16 @@ class MainContainerViewModel(
             MainContainerUiEvent.OnOrderHistoryBackClicked -> updateState {
                 buildState(copy(isOrderHistoryOpen = false))
             }
+            MainContainerUiEvent.OnDevicesClicked -> updateState {
+                buildState(copy(isDevicesOpen = true))
+            }
+            MainContainerUiEvent.OnDevicesBackClicked -> updateState {
+                buildState(copy(isDevicesOpen = false))
+            }
+            is MainContainerUiEvent.OnDeviceRevokeClicked -> updateState {
+                authService.revokePinDevice(event.deviceId)
+                buildState(this)
+            }
             is MainContainerUiEvent.OnEditProfileNameChanged -> updateState {
                 buildState(copy(editProfileName = event.value))
             }
@@ -176,6 +188,20 @@ class MainContainerViewModel(
         val cartQuantities = cartItems.associate { item -> item.product.id to item.quantity }
         val categories = shopRepository.getCategories()
         val profile = profileRepository.getProfile()
+        val devices = authService.getPinDevices().map { device ->
+            DeviceUiState(
+                id = device.id,
+                name = device.name,
+                lastUsedText = device.lastUsedText,
+                isCurrent = device.isCurrent,
+                cardState = EpsCardState(),
+                revokeButtonState = EpsButtonState(
+                    text = "Отключить PIN",
+                    type = EpsButtonType.Secondary,
+                    onClick = { onUiEvent(MainContainerUiEvent.OnDeviceRevokeClicked(device.id)) },
+                ),
+            )
+        }
 
         return source.copy(
             cart = cartQuantities,
@@ -289,6 +315,13 @@ class MainContainerViewModel(
                 onClick = { onUiEvent(MainContainerUiEvent.OnOrderHistoryBackClicked) },
             ),
             orders = shopRepository.getOrders().map { it.toUiState() },
+            devicesBackButtonState = EpsButtonState(
+                text = "Назад",
+                type = EpsButtonType.Secondary,
+                onClick = { onUiEvent(MainContainerUiEvent.OnDevicesBackClicked) },
+            ),
+            devices = devices,
+            emptyDevicesCardState = EpsCardState(),
             profileActionCardState = EpsCardState(),
             orderCardState = EpsCardState(),
             editBackButtonState = EpsButtonState(

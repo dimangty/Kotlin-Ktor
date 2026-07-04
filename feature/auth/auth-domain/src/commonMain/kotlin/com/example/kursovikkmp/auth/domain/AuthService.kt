@@ -7,6 +7,13 @@ data class SignUpData(
     val password: String = "",
 )
 
+data class AuthPinDevice(
+    val id: String,
+    val name: String,
+    val lastUsedText: String,
+    val isCurrent: Boolean,
+)
+
 sealed class AuthError : Throwable() {
     data object InvalidCredentials : AuthError()
     data object InvalidData : AuthError()
@@ -19,5 +26,7 @@ interface AuthService {
     suspend fun signUp(data: SignUpData): Result<Unit>
     suspend fun createPin(pin: String): Result<Unit>
     suspend fun loginByPin(pin: String): Result<Unit>
+    fun getPinDevices(): List<AuthPinDevice>
+    fun revokePinDevice(deviceId: String)
     suspend fun logout()
 }

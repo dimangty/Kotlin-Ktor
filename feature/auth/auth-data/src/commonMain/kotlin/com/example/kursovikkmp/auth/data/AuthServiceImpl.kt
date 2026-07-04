@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.auth.data
 
 import com.example.kursovikkmp.auth.domain.AuthError
+import com.example.kursovikkmp.auth.domain.AuthPinDevice
 import com.example.kursovikkmp.auth.domain.AuthService
 import com.example.kursovikkmp.auth.domain.SignUpData
 import com.example.kursovikkmp.settings.AppSettings
@@ -38,6 +39,8 @@ class AuthServiceImpl(
         }
 
         appSettings.putString(KEY_DEVICE_PIN_HASH, pin.stableDemoHash())
+        appSettings.putString(KEY_DEVICE_NAME, DEFAULT_DEVICE_NAME)
+        appSettings.putString(KEY_DEVICE_LAST_USED, "только что")
         return Result.success(Unit)
     }
 
@@ -45,14 +48,42 @@ class AuthServiceImpl(
         delay(500)
         val savedPinHash = appSettings.getString(KEY_DEVICE_PIN_HASH)
         return if (savedPinHash.isNotEmpty() && savedPinHash == pin.stableDemoHash()) {
+            appSettings.putString(KEY_DEVICE_LAST_USED, "только что")
             Result.success(Unit)
         } else {
             Result.failure(AuthError.InvalidPin)
         }
     }
 
+    override fun getPinDevices(): List<AuthPinDevice> {
+        if (!hasConfiguredPin()) {
+            return emptyList()
+        }
+
+        return listOf(
+            AuthPinDevice(
+                id = DEMO_DEVICE_ID,
+                name = appSettings.getString(KEY_DEVICE_NAME, DEFAULT_DEVICE_NAME),
+                lastUsedText = appSettings.getString(KEY_DEVICE_LAST_USED, "сегодня"),
+                isCurrent = true,
+            ),
+        )
+    }
+
+    override fun revokePinDevice(deviceId: String) {
+        if (deviceId != DEMO_DEVICE_ID) {
+            return
+        }
+
+        appSettings.remove(KEY_DEVICE_PIN_HASH)
+        appSettings.remove(KEY_DEVICE_NAME)
+        appSettings.remove(KEY_DEVICE_LAST_USED)
+    }
+
     override suspend fun logout() {
         appSettings.remove(KEY_DEVICE_PIN_HASH)
+        appSettings.remove(KEY_DEVICE_NAME)
+        appSettings.remove(KEY_DEVICE_LAST_USED)
     }
 
     private fun String.isValidPin(): Boolean =
@@ -69,6 +100,10 @@ class AuthServiceImpl(
 
     private companion object {
         const val KEY_DEVICE_PIN_HASH = "auth_device_pin_hash"
+        const val KEY_DEVICE_NAME = "auth_device_name"
+        const val KEY_DEVICE_LAST_USED = "auth_device_last_used"
+        const val DEMO_DEVICE_ID = "current-device"
+        const val DEFAULT_DEVICE_NAME = "Текущее устройство"
         const val PIN_HASH_SALT = "shopkmp-demo-device-pin"
         const val FNV_OFFSET_BASIS = 2166136261u
         const val FNV_PRIME = 16777619u

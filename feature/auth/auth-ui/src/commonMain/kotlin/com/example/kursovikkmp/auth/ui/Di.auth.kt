@@ -22,6 +22,7 @@ val moduleAuth = module {
     navigation<NavigationAction.NavigateToLogin> { LoginScreen() }
     navigation<NavigationAction.NavigateToPin> { PinScreen(PinScreenMode.Create) }
     navigation<NavigationAction.NavigateToPinLogin> { PinScreen(PinScreenMode.Login) }
+    navigation<NavigationAction.NavigateToChangePin> { PinScreen(PinScreenMode.Change) }
     navigation<NavigationAction.NavigateToSignUp> { SignUpScreen() }
 
     includes(moduleAuthData, moduleAuthDomain)

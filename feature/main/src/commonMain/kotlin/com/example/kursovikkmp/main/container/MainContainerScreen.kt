@@ -32,6 +32,7 @@ private fun MainContainerView(
             state.selectedTab == MainTab.Catalog -> CatalogScreen(state, onUiEvent)
             state.selectedTab == MainTab.Cart -> CartScreen(state, onUiEvent)
             state.selectedTab == MainTab.Profile && state.isOrderHistoryOpen -> OrderHistoryScreen(state, onUiEvent)
+            state.selectedTab == MainTab.Profile && state.isDevicesOpen -> DeviceListScreen(state, onUiEvent)
             state.selectedTab == MainTab.Profile && state.isEditingProfile -> EditProfileScreen(state, onUiEvent)
             state.selectedTab == MainTab.Profile -> ProfileScreen(state, onUiEvent)
         }

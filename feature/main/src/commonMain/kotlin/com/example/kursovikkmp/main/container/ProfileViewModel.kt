@@ -25,6 +25,8 @@ class ProfileViewModel(
         when (event) {
             ProfileUiEvent.OnEditProfileClicked -> onContainerUiEvent(MainContainerUiEvent.OnEditProfileClicked)
             ProfileUiEvent.OnOrderHistoryClicked -> onContainerUiEvent(MainContainerUiEvent.OnOrderHistoryClicked)
+            ProfileUiEvent.OnChangePinClicked -> navigate(NavigationAction.NavigateToChangePin)
+            ProfileUiEvent.OnDevicesClicked -> onContainerUiEvent(MainContainerUiEvent.OnDevicesClicked)
             ProfileUiEvent.OnLogoutClicked -> {
                 viewModelScope.launch {
                     authService.logout()
@@ -42,6 +44,27 @@ class ProfileViewModel(
         ),
         orderHistoryButtonState = orderHistoryButtonState.copy(
             onClick = { onUiEvent(ProfileUiEvent.OnOrderHistoryClicked) },
+        ),
+        actionsState = actionsState.copy(
+            actions = actionsState.actions.map { action ->
+                if (action.title == "Сменить PIN-код") {
+                    action.copy(
+                        cardState = action.cardState.copy(
+                            onClick = { onUiEvent(ProfileUiEvent.OnChangePinClicked) },
+                        ),
+                    )
+                } else {
+                    if (action.title == "Мои устройства") {
+                        action.copy(
+                            cardState = action.cardState.copy(
+                                onClick = { onUiEvent(ProfileUiEvent.OnDevicesClicked) },
+                            ),
+                        )
+                    } else {
+                        action
+                    }
+                }
+            },
         ),
         logoutButtonState = logoutButtonState.copy(
             onClick = { onUiEvent(ProfileUiEvent.OnLogoutClicked) },

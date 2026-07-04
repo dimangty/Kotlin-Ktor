@@ -106,6 +106,7 @@ class PinViewModel(
             secondaryActionButtonState = when (mode) {
                 PinScreenMode.Create -> skipButtonState
                 PinScreenMode.Login -> passwordLoginButtonState
+                PinScreenMode.Change -> skipButtonState.copy(text = "Отмена")
             },
         )
     }
@@ -116,6 +117,7 @@ class PinViewModel(
                 showLoading()
                 val result = when (mode) {
                     PinScreenMode.Create -> authService.createPin(pin)
+                    PinScreenMode.Change -> authService.createPin(pin)
                     PinScreenMode.Login -> authService.loginByPin(pin)
                 }
                 result.onSuccess {
