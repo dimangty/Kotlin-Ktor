@@ -1,7 +1,7 @@
 package com.example.kursovikkmp.network
 
 class NetworkSettings {
-    val serverUrl = "http://localhost:8080"
+    val serverUrl = defaultServerUrl()
     val apiV1Url = "$serverUrl/api/v1"
     val authUrl = "$apiV1Url/auth"
     val categoriesUrl = "$apiV1Url/categories"
@@ -11,3 +11,5 @@ class NetworkSettings {
     val addressesUrl = "$apiV1Url/addresses"
     val profileUrl = "$apiV1Url/users/me"
 }
+
+internal expect fun defaultServerUrl(): String

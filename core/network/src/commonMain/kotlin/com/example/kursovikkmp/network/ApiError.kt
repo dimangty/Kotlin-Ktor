@@ -3,13 +3,14 @@ package com.example.kursovikkmp.network
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class ApiErrorWrapper(
+internal data class ApiErrorWrapper(
     val error: ApiError?
 )
 
 @Serializable
-data class ApiError(
-    val status: Int?,
-    val name: String?,
-    val message: String?,
+internal data class ApiError(
+    val code: String? = null,
+    val message: String? = null,
+    val traceId: String? = null,
+    val details: Map<String, String>? = null,
 )

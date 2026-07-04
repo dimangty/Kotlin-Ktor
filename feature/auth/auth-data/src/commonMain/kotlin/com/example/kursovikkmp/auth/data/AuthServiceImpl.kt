@@ -5,23 +5,17 @@ import com.example.kursovikkmp.auth.domain.AuthPinDevice
 import com.example.kursovikkmp.auth.domain.AuthService
 import com.example.kursovikkmp.auth.domain.SignUpData
 import com.example.kursovikkmp.network.BackendSession
-import com.example.kursovikkmp.network.NetworkSettings
-import io.ktor.client.HttpClient
-import io.ktor.client.call.body
-import io.ktor.client.request.delete
-import io.ktor.client.request.get
-import io.ktor.client.request.header
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
-import io.ktor.http.contentType
-import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.Serializable
+import com.example.kursovikkmp.network.auth.AuthApi
+import com.example.kursovikkmp.network.auth.LoginRequest
+import com.example.kursovikkmp.network.auth.LogoutRequest
+import com.example.kursovikkmp.network.auth.PinLoginRequest
+import com.example.kursovikkmp.network.auth.PinSetRequest
+import com.example.kursovikkmp.network.auth.RegisterRequest
+import com.example.kursovikkmp.network.auth.TokenResponse
+import com.example.kursovikkmp.remoteresult.RemoteResult
 
 class AuthServiceImpl(
-    private val httpClient: HttpClient,
-    private val networkSettings: NetworkSettings,
+    private val authApi: AuthApi,
     private val backendSession: BackendSession,
 ) : AuthService {
 
@@ -30,50 +24,48 @@ class AuthServiceImpl(
 
     override suspend fun login(email: String, password: String): Result<Unit> =
         requestTokens(
-            url = "${networkSettings.authUrl}/login",
-            body = LoginRequest(email = email, password = password),
+            request = { authApi.login(LoginRequest(email = email, password = password)) },
             error = AuthError.InvalidCredentials,
         )
 
     override suspend fun signUp(data: SignUpData): Result<Unit> =
         requestTokens(
-            url = "${networkSettings.authUrl}/register",
-            body = RegisterRequest(
-                email = data.email,
-                password = data.password,
-                fullName = data.fullName,
-                phone = data.phone,
-            ),
+            request = {
+                authApi.register(
+                    RegisterRequest(
+                        email = data.email,
+                        password = data.password,
+                        fullName = data.fullName,
+                        phone = data.phone,
+                    ),
+                )
+            },
             error = AuthError.InvalidData,
         )
 
-    override suspend fun createPin(pin: String): Result<Unit> =
-        runCatching {
-            val deviceName = backendSession.currentDeviceName()
-            val response = httpClient.post("${networkSettings.authUrl}/pin") {
-                bearer()
-                contentType(ContentType.Application.Json)
-                setBody(
-                    PinSetRequest(
-                        deviceId = backendSession.deviceId,
-                        deviceName = deviceName,
-                        pin = pin,
-                    ),
-                )
+    override suspend fun createPin(pin: String): Result<Unit> {
+        val deviceName = backendSession.currentDeviceName()
+        return when (
+            authApi.createPin(
+                PinSetRequest(
+                    deviceId = backendSession.deviceId,
+                    deviceName = deviceName,
+                    pin = pin,
+                ),
+            )
+        ) {
+            is RemoteResult.Success -> {
+                backendSession.markPinConfigured(deviceName)
+                Result.success(Unit)
             }
-            if (response.status.value !in 200..299) {
-                throw AuthError.InvalidPin
-            }
-            backendSession.markPinConfigured(deviceName)
-        }.fold(
-            onSuccess = { Result.success(Unit) },
-            onFailure = { Result.failure(AuthError.InvalidPin) },
-        )
+
+            is RemoteResult.Error -> Result.failure(AuthError.InvalidPin)
+        }
+    }
 
     override suspend fun loginByPin(pin: String): Result<Unit> =
         requestTokens(
-            url = "${networkSettings.authUrl}/pin/login",
-            body = PinLoginRequest(deviceId = backendSession.deviceId, pin = pin),
+            request = { authApi.loginByPin(PinLoginRequest(deviceId = backendSession.deviceId, pin = pin)) },
             error = AuthError.InvalidPin,
             onSuccess = { backendSession.markPinUsed() },
         )
@@ -83,76 +75,51 @@ class AuthServiceImpl(
             return emptyList()
         }
 
-        return runCatching {
-            runBlocking {
-                val response = httpClient.get("${networkSettings.authUrl}/pin/devices") {
-                    bearer()
-                }
-                if (response.status.value !in 200..299) {
-                    return@runBlocking localPinDevices()
-                }
-                response.body<List<DevicePinResponse>>().map {
-                    AuthPinDevice(
-                        id = it.deviceId,
-                        name = it.deviceName,
-                        lastUsedText = it.lastUsedAt,
-                        isCurrent = it.deviceId == backendSession.deviceId,
-                    )
-                }
+        return when (val response = kotlinx.coroutines.runBlocking { authApi.getPinDevices() }) {
+            is RemoteResult.Success -> response.data.map {
+                AuthPinDevice(
+                    id = it.deviceId,
+                    name = it.deviceName,
+                    lastUsedText = it.lastUsedAt,
+                    isCurrent = it.deviceId == backendSession.deviceId,
+                )
             }
-        }.getOrElse { localPinDevices() }
+
+            is RemoteResult.Error -> localPinDevices()
+        }
     }
 
     override fun revokePinDevice(deviceId: String) {
-        runCatching {
-            runBlocking {
-                httpClient.delete("${networkSettings.authUrl}/pin/devices/$deviceId") {
-                    bearer()
-                }
-            }
-        }
+        kotlinx.coroutines.runBlocking { authApi.revokePinDevice(deviceId) }
         if (deviceId == backendSession.deviceId) {
             backendSession.clearPin()
         }
     }
 
     override suspend fun logout() {
-        runCatching {
-            httpClient.post("${networkSettings.authUrl}/logout") {
-                bearer()
-                contentType(ContentType.Application.Json)
-                setBody(LogoutRequest(backendSession.refreshToken.takeIf { it.isNotBlank() }))
-            }
-        }
+        authApi.logout(LogoutRequest(backendSession.refreshToken.takeIf { it.isNotBlank() }))
         backendSession.clearPin()
         backendSession.clearTokens()
     }
 
-    private suspend inline fun <reified T : Any> requestTokens(
-        url: String,
-        body: T,
+    private suspend fun requestTokens(
+        request: suspend () -> RemoteResult<TokenResponse>,
         error: AuthError,
-        crossinline onSuccess: () -> Unit = {},
+        onSuccess: () -> Unit = {},
     ): Result<Unit> =
-        runCatching {
-            val response = httpClient.post(url) {
-                contentType(ContentType.Application.Json)
-                setBody(body)
+        when (val response = request()) {
+            is RemoteResult.Success -> {
+                backendSession.saveTokens(
+                    userId = response.data.userId,
+                    accessToken = response.data.accessToken,
+                    refreshToken = response.data.refreshToken,
+                )
+                onSuccess()
+                Result.success(Unit)
             }
-            if (response.status.value !in 200..299) {
-                throw error
-            }
-            val tokens = response.body<TokenResponse>()
-            backendSession.saveTokens(
-                userId = tokens.userId,
-                accessToken = tokens.accessToken,
-                refreshToken = tokens.refreshToken,
-            )
-            onSuccess()
-        }.fold(
-            onSuccess = { Result.success(Unit) },
-            onFailure = { Result.failure(error) },
-        )
+
+            is RemoteResult.Error -> Result.failure(error)
+        }
 
     private fun localPinDevices(): List<AuthPinDevice> =
         listOf(
@@ -163,45 +130,4 @@ class AuthServiceImpl(
                 isCurrent = true,
             ),
         )
-
-    private fun io.ktor.client.request.HttpRequestBuilder.bearer() {
-        header(HttpHeaders.Authorization, "Bearer ${backendSession.accessToken}")
-    }
 }
-
-@Serializable
-private data class RegisterRequest(
-    val email: String,
-    val password: String,
-    val fullName: String,
-    val phone: String,
-)
-
-@Serializable
-private data class LoginRequest(val email: String, val password: String)
-
-@Serializable
-private data class LogoutRequest(val refreshToken: String? = null)
-
-@Serializable
-private data class PinSetRequest(val deviceId: String, val deviceName: String, val pin: String)
-
-@Serializable
-private data class PinLoginRequest(val deviceId: String, val pin: String)
-
-@Serializable
-private data class TokenResponse(
-    val userId: String,
-    val accessToken: String,
-    val refreshToken: String,
-    val expiresIn: Int,
-)
-
-@Serializable
-private data class DevicePinResponse(
-    val deviceId: String,
-    val deviceName: String,
-    val createdAt: String,
-    val lastUsedAt: String,
-    val lockedUntil: String? = null,
-)

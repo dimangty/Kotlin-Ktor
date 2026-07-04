@@ -17,9 +17,10 @@ kotlin {
     }
     sourceSets {
         androidMain.dependencies {
-            implementation(libs.ktor.client.android)
+            implementation(libs.ktor.client.okhttp)
         }
         commonMain.dependencies {
+            implementation(project(":core:remoteresult"))
             implementation(project(":core:settings"))
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.logging)

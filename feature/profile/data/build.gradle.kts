@@ -21,6 +21,7 @@ kotlin {
             implementation(project(":core:common"))
             implementation(project(":core:database"))
             implementation(project(":core:network"))
+            implementation(project(":core:remoteresult"))
             implementation(project(":feature:profile:domain"))
             implementation(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)

@@ -19,6 +19,7 @@ kotlin {
         commonMain.dependencies {
             implementation(project(":core:common"))
             implementation(project(":core:network"))
+            implementation(project(":core:remoteresult"))
             implementation(project(":core:settings"))
             implementation(project(":feature:auth:auth-domain"))
             implementation(libs.koin.core)

@@ -6,89 +6,99 @@ import com.example.kursovikkmp.home.domain.ShopOrderStatus
 import com.example.kursovikkmp.home.domain.ShopPaymentMethod
 import com.example.kursovikkmp.home.domain.ShopProduct
 import com.example.kursovikkmp.home.domain.ShopRepository
-import com.example.kursovikkmp.network.BackendSession
-import com.example.kursovikkmp.network.NetworkSettings
-import io.ktor.client.HttpClient
-import io.ktor.client.call.body
-import io.ktor.client.request.delete
-import io.ktor.client.request.get
-import io.ktor.client.request.header
-import io.ktor.client.request.patch
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
-import io.ktor.http.contentType
+import com.example.kursovikkmp.network.shop.AddCartItemRequest
+import com.example.kursovikkmp.network.shop.CreateOrderRequest
+import com.example.kursovikkmp.network.shop.OrderDto
+import com.example.kursovikkmp.network.shop.ProductDto
+import com.example.kursovikkmp.network.shop.ProductSummaryDto
+import com.example.kursovikkmp.network.shop.ShopApi
+import com.example.kursovikkmp.network.shop.UpdateCartItemRequest
+import com.example.kursovikkmp.network.shop.UpsertAddressRequest
+import com.example.kursovikkmp.remoteresult.RemoteResult
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.Serializable
 
 class BackendShopRepository(
-    private val httpClient: HttpClient,
-    private val networkSettings: NetworkSettings,
-    private val backendSession: BackendSession,
+    private val shopApi: ShopApi,
 ) : ShopRepository {
     private val fallback = InMemoryShopRepository()
 
     override fun getCategories(): List<String> =
-        runBackend { httpClient.get(networkSettings.categoriesUrl).body<List<CategoryDto>>().map { it.name } }
-            ?: fallback.getCategories()
+        runBackend {
+            when (val response = shopApi.getCategories()) {
+                is RemoteResult.Success -> response.data.map { it.name }
+                is RemoteResult.Error -> null
+            }
+        } ?: fallback.getCategories()
 
     override fun getProducts(): List<ShopProduct> =
         runBackend {
-            httpClient.get(networkSettings.productsUrl).body<PageResponse<ProductSummaryDto>>().items.map { it.loadFullProduct() }
-        }
-            ?: fallback.getProducts()
+            when (val response = shopApi.getProducts()) {
+                is RemoteResult.Success -> response.data.items.map { it.loadFullProduct() }
+                is RemoteResult.Error -> null
+            }
+        } ?: fallback.getProducts()
 
     override fun getPopularProducts(limit: Int): List<ShopProduct> =
         runBackend {
-            httpClient.get("${networkSettings.productsUrl}/popular?limit=$limit").body<List<ProductSummaryDto>>().map { it.loadFullProduct() }
+            when (val response = shopApi.getPopularProducts(limit)) {
+                is RemoteResult.Success -> response.data.map { it.loadFullProduct() }
+                is RemoteResult.Error -> null
+            }
         } ?: fallback.getPopularProducts(limit)
 
     override fun getProduct(id: String): ShopProduct? =
-        runBackend { httpClient.get("${networkSettings.productsUrl}/$id").body<ProductDto>().toDomain() }
-            ?: fallback.getProduct(id)
+        runBackend {
+            when (val response = shopApi.getProduct(id)) {
+                is RemoteResult.Success -> response.data.toDomain()
+                is RemoteResult.Error -> null
+            }
+        } ?: fallback.getProduct(id)
 
     override fun getCartItems(): List<ShopCartItem> =
         runBackend {
-            httpClient.get(networkSettings.cartUrl) { bearer() }
-                .body<CartDto>()
-                .items
-                .mapNotNull { item ->
-                    getProduct(item.productId)?.let { product ->
-                        ShopCartItem(product = product, quantity = item.quantity)
+            when (val response = shopApi.getCart()) {
+                is RemoteResult.Success ->
+                    response.data.items.mapNotNull { item ->
+                        getProduct(item.productId)?.let { product ->
+                            ShopCartItem(product = product, quantity = item.quantity)
+                        }
                     }
-                }
+
+                is RemoteResult.Error -> null
+            }
         } ?: fallback.getCartItems()
 
     override fun getOrders(): List<ShopOrder> =
         runBackend {
-            httpClient.get(networkSettings.ordersUrl) { bearer() }
-                .body<PageResponse<OrderDto>>()
-                .items
-                .map { it.toDomain() }
+            when (val response = shopApi.getOrders()) {
+                is RemoteResult.Success -> response.data.items.map { it.toDomain() }
+                is RemoteResult.Error -> null
+            }
         } ?: fallback.getOrders()
 
     override fun addToCart(productId: String, quantity: Int): Boolean =
         runBackend {
-            val response = httpClient.post("${networkSettings.cartUrl}/items") {
-                bearer()
-                contentType(ContentType.Application.Json)
-                setBody(AddCartItemRequest(productId = productId, quantity = quantity))
+            when (shopApi.addToCart(AddCartItemRequest(productId = productId, quantity = quantity))) {
+                is RemoteResult.Success -> true
+                is RemoteResult.Error -> null
             }
-            response.status.value in 200..299
         } ?: fallback.addToCart(productId, quantity)
 
     override fun setCartQuantity(productId: String, quantity: Int) {
         val updated = runBackend {
-            if (quantity <= 0) {
-                httpClient.delete("${networkSettings.cartUrl}/items/$productId") { bearer() }
-            } else {
-                httpClient.patch("${networkSettings.cartUrl}/items/$productId") {
-                    bearer()
-                    contentType(ContentType.Application.Json)
-                    setBody(UpdateCartItemRequest(quantity = quantity))
-                }
-            }.status.value in 200..299
+            when {
+                quantity <= 0 ->
+                    when (shopApi.deleteCartItem(productId)) {
+                        is RemoteResult.Success -> true
+                        is RemoteResult.Error -> null
+                    }
+
+                else ->
+                    when (shopApi.updateCartItem(productId, UpdateCartItemRequest(quantity = quantity))) {
+                        is RemoteResult.Success -> true
+                        is RemoteResult.Error -> null
+                    }
+            }
         }
         if (updated != true) {
             fallback.setCartQuantity(productId, quantity)
@@ -98,63 +108,37 @@ class BackendShopRepository(
     override fun checkout(address: String, paymentMethod: ShopPaymentMethod): ShopOrder? =
         runBackend {
             if (address.isBlank()) return@runBackend null
-            val addressId = createAddress(address)
-            val order = httpClient.post(networkSettings.ordersUrl) {
-                bearer()
-                contentType(ContentType.Application.Json)
-                setBody(
+
+            val addressId = when (val addressResponse = shopApi.createAddress(address.toAddressRequest())) {
+                is RemoteResult.Success -> addressResponse.data.id
+                is RemoteResult.Error -> return@runBackend null
+            }
+
+            when (
+                val orderResponse = shopApi.createOrder(
                     CreateOrderRequest(
                         deliveryAddressId = addressId,
                         paymentMethod = paymentMethod.toBackend(),
                     ),
                 )
-            }.body<OrderDto>()
-            order.toDomain()
+            ) {
+                is RemoteResult.Success -> orderResponse.data.toDomain()
+                is RemoteResult.Error -> null
+            }
         } ?: fallback.checkout(address, paymentMethod)
 
-    private suspend fun createAddress(address: String): String {
-        val normalized = address.trim()
-        val response = httpClient.post(networkSettings.addressesUrl) {
-            bearer()
-            contentType(ContentType.Application.Json)
-            setBody(
-                UpsertAddressRequest(
-                    city = normalized.substringBefore(",").ifBlank { normalized },
-                    street = normalized.substringAfter(",", "").trim().ifBlank { normalized },
-                    house = "1",
-                ),
-            )
-        }.body<AddressDto>()
-        return response.id
-    }
-
-    private fun <T> runBackend(block: suspend () -> T): T? =
+    private fun <T> runBackend(block: suspend () -> T?): T? =
         runCatching {
             runBlocking { block() }
         }.getOrNull()
 
     private suspend fun ProductSummaryDto.loadFullProduct(): ShopProduct =
-        runCatching { httpClient.get("${networkSettings.productsUrl}/$id").body<ProductDto>().toDomain() }
-            .getOrElse { toDomain() }
+        when (val response = shopApi.getProduct(id)) {
+            is RemoteResult.Success -> response.data.toDomain()
+            is RemoteResult.Error -> toDomain()
+        }
 
-    private fun io.ktor.client.request.HttpRequestBuilder.bearer() {
-        header(HttpHeaders.Authorization, "Bearer ${backendSession.accessToken}")
-    }
-}
-
-@Serializable
-private data class CategoryDto(val id: String, val name: String, val parentId: String? = null, val iconUrl: String = "", val sortOrder: Int = 0)
-
-@Serializable
-private data class ProductSummaryDto(
-    val id: String,
-    val name: String,
-    val price: String,
-    val discountPrice: String? = null,
-    val rating: Double,
-    val imageUrls: List<String> = emptyList(),
-) {
-    fun toDomain(): ShopProduct =
+    private fun ProductSummaryDto.toDomain(): ShopProduct =
         ShopProduct(
             id = id,
             name = name,
@@ -165,22 +149,8 @@ private data class ProductSummaryDto(
             rating = rating,
             reviews = 0,
         )
-}
 
-@Serializable
-private data class ProductDto(
-    val id: String,
-    val categoryId: String,
-    val name: String,
-    val description: String,
-    val price: String,
-    val discountPrice: String? = null,
-    val stock: Int,
-    val rating: Double,
-    val imageUrls: List<String> = emptyList(),
-    val isActive: Boolean = true,
-) {
-    fun toDomain(): ShopProduct =
+    private fun ProductDto.toDomain(): ShopProduct =
         ShopProduct(
             id = id,
             name = name,
@@ -191,46 +161,8 @@ private data class ProductDto(
             rating = rating,
             reviews = 0,
         )
-}
 
-@Serializable
-private data class PageResponse<T>(val items: List<T>, val page: Int, val size: Int, val totalPages: Int, val totalItems: Int)
-
-@Serializable
-private data class CartDto(val id: String, val userId: String, val items: List<CartItemDto>, val totalAmount: String, val updatedAt: String)
-
-@Serializable
-private data class CartItemDto(val productId: String, val productName: String, val quantity: Int, val priceSnapshot: String, val imageUrl: String? = null)
-
-@Serializable
-private data class AddCartItemRequest(val productId: String, val quantity: Int)
-
-@Serializable
-private data class UpdateCartItemRequest(val quantity: Int)
-
-@Serializable
-private data class UpsertAddressRequest(val city: String, val street: String, val house: String, val apartment: String = "", val comment: String? = null)
-
-@Serializable
-private data class AddressDto(val id: String, val userId: String, val city: String, val street: String, val house: String, val apartment: String, val comment: String? = null)
-
-@Serializable
-private data class CreateOrderRequest(val deliveryAddressId: String, val paymentMethod: String, val comment: String? = null)
-
-@Serializable
-private data class OrderDto(
-    val id: String,
-    val number: Int,
-    val userId: String,
-    val status: String,
-    val items: List<OrderItemDto>,
-    val totalAmount: String,
-    val deliveryAddressId: String,
-    val paymentId: String? = null,
-    val createdAt: String,
-    val comment: String? = null,
-) {
-    fun toDomain(): ShopOrder =
+    private fun OrderDto.toDomain(): ShopOrder =
         ShopOrder(
             number = number,
             status = when (status) {
@@ -243,10 +175,16 @@ private data class OrderDto(
             deliveryAddress = deliveryAddressId,
             paymentMethod = ShopPaymentMethod.Card,
         )
-}
 
-@Serializable
-private data class OrderItemDto(val productId: String, val productName: String, val quantity: Int, val priceSnapshot: String)
+    private fun String.toAddressRequest(): UpsertAddressRequest {
+        val normalized = trim()
+        return UpsertAddressRequest(
+            city = normalized.substringBefore(",").ifBlank { normalized },
+            street = normalized.substringAfter(",", "").trim().ifBlank { normalized },
+            house = "1",
+        )
+    }
+}
 
 private fun ShopPaymentMethod.toBackend(): String =
     when (this) {

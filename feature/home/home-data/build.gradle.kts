@@ -20,6 +20,7 @@ kotlin {
         commonMain.dependencies {
             implementation(project(":core:common"))
             implementation(project(":core:network"))
+            implementation(project(":core:remoteresult"))
             implementation(project(":feature:home:home-domain"))
             implementation(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)

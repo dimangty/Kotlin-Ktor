@@ -1,0 +1,55 @@
+package com.example.kursovikkmp.network.shop
+
+import com.example.kursovikkmp.network.api.ApiRoute
+import com.example.kursovikkmp.network.api.request.DeleteRequest
+import com.example.kursovikkmp.network.api.request.GetRequest
+import com.example.kursovikkmp.network.api.request.PatchRequest
+import com.example.kursovikkmp.network.api.request.PostRequest
+import com.example.kursovikkmp.remoteresult.RemoteResult
+
+class ShopApi internal constructor(
+    private val getRequest: GetRequest,
+    private val postRequest: PostRequest,
+    private val patchRequest: PatchRequest,
+    private val deleteRequest: DeleteRequest,
+) {
+    suspend fun getCategories(): RemoteResult<List<CategoryDto>> =
+        getRequest.get(path = ApiRoute.CATEGORIES)
+
+    suspend fun getProducts(): RemoteResult<PageResponse<ProductSummaryDto>> =
+        getRequest.get(path = ApiRoute.PRODUCTS)
+
+    suspend fun getPopularProducts(limit: Int): RemoteResult<List<ProductSummaryDto>> =
+        getRequest.get(
+            path = "${ApiRoute.PRODUCTS}/popular",
+            queryParams = mapOf("limit" to limit.toString()),
+        )
+
+    suspend fun getProduct(id: String): RemoteResult<ProductDto> =
+        getRequest.get(path = "${ApiRoute.PRODUCTS}/$id")
+
+    suspend fun getCart(): RemoteResult<CartDto> =
+        getRequest.get(path = ApiRoute.CART, requiresAuth = true)
+
+    suspend fun getOrders(): RemoteResult<PageResponse<OrderDto>> =
+        getRequest.get(path = ApiRoute.ORDERS, requiresAuth = true)
+
+    suspend fun addToCart(request: AddCartItemRequest): RemoteResult<CartDto> =
+        postRequest.post(path = "${ApiRoute.CART}/items", body = request, requiresAuth = true)
+
+    suspend fun deleteCartItem(productId: String): RemoteResult<Unit> =
+        deleteRequest.delete(path = "${ApiRoute.CART}/items/$productId", requiresAuth = true)
+
+    suspend fun updateCartItem(productId: String, request: UpdateCartItemRequest): RemoteResult<CartDto> =
+        patchRequest.patch(
+            path = "${ApiRoute.CART}/items/$productId",
+            body = request,
+            requiresAuth = true,
+        )
+
+    suspend fun createAddress(request: UpsertAddressRequest): RemoteResult<AddressDto> =
+        postRequest.post(path = ApiRoute.ADDRESSES, body = request, requiresAuth = true)
+
+    suspend fun createOrder(request: CreateOrderRequest): RemoteResult<OrderDto> =
+        postRequest.post(path = ApiRoute.ORDERS, body = request, requiresAuth = true)
+}
