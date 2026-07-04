@@ -1,0 +1,173 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: shopkmp-app
+    ports:
+      - "8080:8080"
+    environment:
+      APP_NAME: ShopKMP
+      APP_ENV: local
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: shopkmp
+      POSTGRES_USER: shopkmp
+      POSTGRES_PASSWORD: shopkmp_secret
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_REALM: shopkmp
+      OPENSEARCH_URL: http://opensearch:9200
+    volumes:
+      # nginx пишет JSON-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
+      - app_logs:/var/log/nginx
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      opensearch:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: shopkmp-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: shopkmp
+      POSTGRES_USER: shopkmp
+      POSTGRES_PASSWORD: shopkmp_secret
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shopkmp -d shopkmp"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+  keycloak-db:
+    image: postgres:16-alpine
+    container_name: shopkmp-keycloak-db
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak_secret
+    volumes:
+      - keycloak_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:23.0
+    container_name: shopkmp-keycloak
+    command:
+      - start-dev
+    ports:
+      - "8180:8080"
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin_secret
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak_secret
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+  opensearch:
+    image: opensearchproject/opensearch:2.11.1
+    container_name: shopkmp-opensearch
+    ports:
+      - "9200:9200"
+      - "9600:9600"
+    environment:
+      cluster.name: shopkmp-cluster
+      node.name: shopkmp-opensearch-node
+      discovery.type: single-node
+      bootstrap.memory_lock: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.11.1
+    container_name: shopkmp-opensearch-dashboards
+    ports:
+      - "5601:5601"
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+  fluent-bit:
+    image: fluent/fluent-bit:3.1
+    container_name: shopkmp-fluent-bit
+    volumes:
+      - ./docker/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./docker/fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf:ro
+      - app_logs:/var/log/nginx:ro
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      app:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+networks:
+  shopkmp-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  keycloak_postgres_data:
+  opensearch_data:
+  app_logs:
