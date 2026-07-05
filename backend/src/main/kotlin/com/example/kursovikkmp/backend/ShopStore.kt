@@ -40,7 +40,7 @@ internal class ShopStore(
             discountPrice = null,
             stock = 18,
             rating = 4.7,
-            imageUrls = listOf("/images/products/headphones.jpg"),
+            imageUrls = listOf(productImageUrl("headphones.jpg")),
             isActive = true,
             soldLast30Days = 340,
         ),
@@ -53,7 +53,7 @@ internal class ShopStore(
             discountPrice = null,
             stock = 9,
             rating = 4.6,
-            imageUrls = listOf("/images/products/blender.jpg"),
+            imageUrls = listOf(productImageUrl("blender.jpg")),
             isActive = true,
             soldLast30Days = 280,
         ),
@@ -66,7 +66,7 @@ internal class ShopStore(
             discountPrice = BigDecimal("3490"),
             stock = 24,
             rating = 4.5,
-            imageUrls = listOf("/images/products/watch.jpg"),
+            imageUrls = listOf(productImageUrl("watch.jpg")),
             isActive = true,
             soldLast30Days = 180,
         ),
@@ -79,7 +79,7 @@ internal class ShopStore(
             discountPrice = null,
             stock = 31,
             rating = 4.8,
-            imageUrls = listOf("/images/products/backpack.jpg"),
+            imageUrls = listOf(productImageUrl("backpack.jpg")),
             isActive = true,
             soldLast30Days = 155,
         ),
@@ -92,7 +92,7 @@ internal class ShopStore(
             discountPrice = null,
             stock = 45,
             rating = 4.4,
-            imageUrls = listOf("/images/products/lamp.jpg"),
+            imageUrls = listOf(productImageUrl("lamp.jpg")),
             isActive = true,
             soldLast30Days = 121,
         ),
@@ -123,10 +123,12 @@ internal class ShopStore(
             createdAt = now(),
             isAdmin = isAdminEmail(email),
         )
-        users[userId] = user
-        usersByEmail[email] = userId
+        val token = keycloak?.registerAndLogin(request, userId) ?: sessions.issue(userId).toResponse(userId)
+        val storedUser = user.copy(id = token.userId)
+        users[storedUser.id] = storedUser
+        usersByEmail[email] = storedUser.id
         persist()
-        keycloak?.registerAndLogin(request, userId) ?: sessions.issue(userId).toResponse(userId)
+        token
     }
 
     fun login(request: LoginRequest): TokenResponse = locked {
@@ -156,8 +158,17 @@ internal class ShopStore(
     }
 
     fun userByAccessToken(accessToken: String): UserRecord = locked {
-        keycloak?.userId(accessToken)?.let { userId ->
-            return@locked users[userId] ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Unknown token subject")
+        keycloak?.principal(accessToken)?.let { principal ->
+            users[principal.userId]?.let { return@locked it }
+            principal.email
+                ?.trim()
+                ?.lowercase()
+                ?.let(usersByEmail::get)
+                ?.let { existingUserId ->
+                    migrateUserId(existingUserId, principal.userId)
+                    return@locked users.requireUser(principal.userId)
+                }
+            return@locked restoreUserFromPrincipal(principal)
         }
         requireConfiguredAuthBackend()
         val userId = sessions.userId(accessToken)
@@ -723,7 +734,7 @@ internal class ShopStore(
         reviews.clear()
         reviews.putAll(snapshot.reviews)
         products.clear()
-        products.putAll(snapshot.products)
+        products.putAll(snapshot.products.mapValues { (_, product) -> product.withNormalizedImageUrls() })
         nextOrderNumber = snapshot.nextOrderNumber
     }
 
@@ -746,6 +757,65 @@ internal class ShopStore(
 
     private fun userByEmail(email: String): UserRecord? =
         usersByEmail[email.trim().lowercase()]?.let { users[it] }
+
+    private fun migrateUserId(fromUserId: String, toUserId: String) {
+        if (fromUserId == toUserId) return
+        val user = users.remove(fromUserId)
+            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Unknown token subject")
+        users[toUserId]?.let {
+            throw ApiException(HttpStatusCode.Conflict, "USER_ID_CONFLICT", "User id already exists")
+        }
+        users[toUserId] = user.copy(id = toUserId)
+        usersByEmail[user.email] = toUserId
+
+        carts.remove(fromUserId)?.let { carts[toUserId] = it }
+
+        pins.entries
+            .filter { it.value.userId == fromUserId }
+            .map { it.key to it.value }
+            .forEach { (key, pin) ->
+                pins.remove(key)
+                pins[pinKey(toUserId, pin.deviceId)] = pin.copy(userId = toUserId)
+            }
+
+        addresses.entries
+            .filter { it.value.userId == fromUserId }
+            .forEach { (id, address) -> addresses[id] = address.copy(userId = toUserId) }
+
+        orders.entries
+            .filter { it.value.userId == fromUserId }
+            .forEach { (id, order) -> orders[id] = order.copy(userId = toUserId) }
+
+        payments.entries
+            .filter { it.value.userId == fromUserId }
+            .forEach { (id, payment) -> payments[id] = payment.copy(userId = toUserId) }
+
+        reviews.entries
+            .filter { it.value.userId == fromUserId }
+            .forEach { (id, review) -> reviews[id] = review.copy(userId = toUserId) }
+
+        persist()
+    }
+
+    private fun restoreUserFromPrincipal(principal: AuthenticatedPrincipal): UserRecord {
+        val email = principal.email?.trim()?.lowercase()
+            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token email is missing")
+        val user = UserRecord(
+            id = principal.userId,
+            email = email,
+            passwordHash = "",
+            fullName = principal.fullName.trim(),
+            phone = "",
+            avatarUrl = null,
+            defaultAddressId = null,
+            createdAt = now(),
+            isAdmin = isAdminEmail(email),
+        )
+        users[user.id] = user
+        usersByEmail[email] = user.id
+        persist()
+        return user
+    }
 
     private fun requireConfiguredAuthBackend() {
         if (keycloak == null && !localAuthEnabled) {
@@ -825,6 +895,21 @@ private fun validatePin(pin: String) {
     if (!isValid) {
         throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "PIN must contain 4-6 non-trivial digits")
     }
+}
+
+private fun ProductRecord.withNormalizedImageUrls(): ProductRecord =
+    copy(imageUrls = imageUrls.map(::normalizeProductImageUrl))
+
+private fun normalizeProductImageUrl(url: String): String {
+    val fileName = url.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() } ?: "mock.png"
+    return productImageUrl(fileName)
+}
+
+private fun productImageUrl(fileName: String): String {
+    val publicBaseUrl = (System.getProperty("shopkmp.public.base.url") ?: System.getenv("PUBLIC_BASE_URL") ?: "http://127.0.0.1:8080")
+        .trim()
+        .trimEnd('/')
+    return "$publicBaseUrl/images/products/$fileName"
 }
 
 private fun <T> List<T>.page(page: Int, size: Int): PageResponse<T> {

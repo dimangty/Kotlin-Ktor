@@ -11,36 +11,6 @@
 		058557D9273AAEEB004C7B11 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 058557D8273AAEEB004C7B11 /* Preview Assets.xcassets */; };
 		2152FB042600AC8F00CF470E /* iOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2152FB032600AC8F00CF470E /* iOSApp.swift */; };
 		7555FF83242A565900829871 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7555FF82242A565900829871 /* ContentView.swift */; };
-		8B026A1E2F3BCF250047635C /* CustomNavigationStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A122F3BCF250047635C /* CustomNavigationStateView.swift */; };
-		8B026A2F2F3BCF250047635C /* TextFieldWithState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A182F3BCF250047635C /* TextFieldWithState.swift */; };
-		8B026A332F3BCF250047635C /* ProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A172F3BCF250047635C /* ProgressView.swift */; };
-		8B026A352F3BCF250047635C /* FilledButtonWithState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A132F3BCF250047635C /* FilledButtonWithState.swift */; };
-		8B026A372F3BCF250047635C /* ButtonWithState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A112F3BCF250047635C /* ButtonWithState.swift */; };
-		8B026A3A2F3BCF250047635C /* TextWithState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A192F3BCF250047635C /* TextWithState.swift */; };
-		8B026A412F3BCF250047635C /* LoaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A152F3BCF250047635C /* LoaderView.swift */; };
-		8B026A422F3BCF250047635C /* ImageButtonWithState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A142F3BCF250047635C /* ImageButtonWithState.swift */; };
-		8B026A452F3BCF250047635C /* ActivityIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A102F3BCF250047635C /* ActivityIndicator.swift */; };
-		8B026A472F3BCF250047635C /* PickerWithState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B026A162F3BCF250047635C /* PickerWithState.swift */; };
-		8B6BBAA62D6A1EC200408370 /* KoinHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAA52D6A1EBC00408370 /* KoinHelper.swift */; };
-		8B6BBAAF2D6A1F7E00408370 /* ContainerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAAA2D6A1F7E00408370 /* ContainerModel.swift */; };
-		8B6BBAB02D6A1F7E00408370 /* IModelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAAD2D6A1F7E00408370 /* IModelView.swift */; };
-		8B6BBAB12D6A1F7E00408370 /* LazyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAAE2D6A1F7E00408370 /* LazyView.swift */; };
-		8B6BBAB22D6A1F7E00408370 /* ContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAAB2D6A1F7E00408370 /* ContainerView.swift */; };
-		8B6BBAB32D6A1F7E00408370 /* BaseViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAA82D6A1F7E00408370 /* BaseViewModel.swift */; };
-		8B6BBAB42D6A1F7E00408370 /* ContainerEmptyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAA92D6A1F7E00408370 /* ContainerEmptyView.swift */; };
-		8B6BBAB52D6A1F7E00408370 /* IModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAAC2D6A1F7E00408370 /* IModel.swift */; };
-		8B6BBABA2D6A211100408370 /* ContentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAB92D6A210E00408370 /* ContentService.swift */; };
-		8B6BBABF2D6A246000408370 /* ServiceLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBABD2D6A246000408370 /* ServiceLocator.swift */; };
-		8B6BBAC02D6A246000408370 /* Injected.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBABC2D6A246000408370 /* Injected.swift */; };
-		8B6BBAC12D6A246000408370 /* Configurator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBABB2D6A246000408370 /* Configurator.swift */; };
-		8B6BBAC22D6A246100408370 /* NavigationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBAC32D6A246200408370 /* NavigationService.swift */; };
-		8B6BBB052D6DF14C00408370 /* View+Corners.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBB042D6DF14900408370 /* View+Corners.swift */; };
-		8B6BBB072D6DF2A700408370 /* Colors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B6BBB062D6DF29800408370 /* Colors.swift */; };
-		8B999BBB2F3BD2220047635C /* StringResource+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B999AAA2F3BD2220047635C /* StringResource+Extensions.swift */; };
-		8B9E8BDA2D7347C200CCEBE8 /* Blocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B9E8BD92D7347BF00CCEBE8 /* Blocks.swift */; };
-		8BC84B682D76FCC000392913 /* View+Hidden.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BC84B672D76FCB800392913 /* View+Hidden.swift */; };
-		8BD78DE62D79EBA70038FBA5 /* NavigationController+Gesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BD78DE52D79EB990038FBA5 /* NavigationController+Gesture.swift */; };
-		8BF8F7A12D7465CA0024E341 /* UIUtils.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BF8F7A02D7465C30024E341 /* UIUtils.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -50,38 +20,7 @@
 		7555FF7B242A565900829871 /* iosApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7555FF82242A565900829871 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		7555FF8C242A565B00829871 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		8B026A102F3BCF250047635C /* ActivityIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityIndicator.swift; sourceTree = "<group>"; };
-		8B026A112F3BCF250047635C /* ButtonWithState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ButtonWithState.swift; sourceTree = "<group>"; };
-		8B026A122F3BCF250047635C /* CustomNavigationStateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomNavigationStateView.swift; sourceTree = "<group>"; };
-		8B026A132F3BCF250047635C /* FilledButtonWithState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilledButtonWithState.swift; sourceTree = "<group>"; };
-		8B026A142F3BCF250047635C /* ImageButtonWithState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageButtonWithState.swift; sourceTree = "<group>"; };
-		8B026A152F3BCF250047635C /* LoaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoaderView.swift; sourceTree = "<group>"; };
-		8B026A162F3BCF250047635C /* PickerWithState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PickerWithState.swift; sourceTree = "<group>"; };
-		8B026A172F3BCF250047635C /* ProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressView.swift; sourceTree = "<group>"; };
-		8B026A182F3BCF250047635C /* TextFieldWithState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextFieldWithState.swift; sourceTree = "<group>"; };
-		8B026A192F3BCF250047635C /* TextWithState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextWithState.swift; sourceTree = "<group>"; };
-		8B026A492F3BD1220047635C /* NavigationRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationRouter.swift; sourceTree = "<group>"; };
-		8B6BBAA52D6A1EBC00408370 /* KoinHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KoinHelper.swift; sourceTree = "<group>"; };
-		8B6BBAA82D6A1F7E00408370 /* BaseViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaseViewModel.swift; sourceTree = "<group>"; };
-		8B6BBAA92D6A1F7E00408370 /* ContainerEmptyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerEmptyView.swift; sourceTree = "<group>"; };
-		8B6BBAAA2D6A1F7E00408370 /* ContainerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerModel.swift; sourceTree = "<group>"; };
-		8B6BBAAB2D6A1F7E00408370 /* ContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerView.swift; sourceTree = "<group>"; };
-		8B6BBAAC2D6A1F7E00408370 /* IModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IModel.swift; sourceTree = "<group>"; };
-		8B6BBAAD2D6A1F7E00408370 /* IModelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IModelView.swift; sourceTree = "<group>"; };
-		8B6BBAAE2D6A1F7E00408370 /* LazyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LazyView.swift; sourceTree = "<group>"; };
-		8B6BBAB92D6A210E00408370 /* ContentService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentService.swift; sourceTree = "<group>"; };
-		8B6BBABB2D6A246000408370 /* Configurator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Configurator.swift; sourceTree = "<group>"; };
-		8B6BBABC2D6A246000408370 /* Injected.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Injected.swift; sourceTree = "<group>"; };
-		8B6BBABD2D6A246000408370 /* ServiceLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceLocator.swift; sourceTree = "<group>"; };
-		8B6BBAC32D6A246200408370 /* NavigationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationService.swift; sourceTree = "<group>"; };
 		8B6BBAC72D6A27A600408370 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
-		8B6BBB042D6DF14900408370 /* View+Corners.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "View+Corners.swift"; sourceTree = "<group>"; };
-		8B6BBB062D6DF29800408370 /* Colors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Colors.swift; sourceTree = "<group>"; };
-		8B999AAA2F3BD2220047635C /* StringResource+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StringResource+Extensions.swift"; sourceTree = "<group>"; };
-		8B9E8BD92D7347BF00CCEBE8 /* Blocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Blocks.swift; sourceTree = "<group>"; };
-		8BC84B672D76FCB800392913 /* View+Hidden.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "View+Hidden.swift"; sourceTree = "<group>"; };
-		8BD78DE52D79EB990038FBA5 /* NavigationController+Gesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NavigationController+Gesture.swift"; sourceTree = "<group>"; };
-		8BF8F7A02D7465C30024E341 /* UIUtils.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIUtils.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -123,13 +62,6 @@
 		7555FF7D242A565900829871 /* iosApp */ = {
 			isa = PBXGroup;
 			children = (
-				8B026A4A2F3BD1220047635C /* Navigation */,
-				8B026A0F2F3BCF250047635C /* Screens */,
-				8B026A1A2F3BCF250047635C /* UI */,
-				8B77E9142D741BDF007CB6C9 /* Kotlin */,
-				8B6BBB022D6DF12900408370 /* Common */,
-				8B6BBAA72D6A1F6200408370 /* Base */,
-				8B6BBAA42D6A1EB400408370 /* Utils */,
 				058557BA273AAA24004C7B11 /* Assets.xcassets */,
 				7555FF82242A565900829871 /* ContentView.swift */,
 				7555FF8C242A565B00829871 /* Info.plist */,
@@ -145,118 +77,6 @@
 				8B6BBAC72D6A27A600408370 /* UIKit.framework */,
 			);
 			name = Frameworks;
-			sourceTree = "<group>";
-		};
-		8B026A0F2F3BCF250047635C /* Screens */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = Screens;
-			sourceTree = "<group>";
-		};
-		8B026A1A2F3BCF250047635C /* UI */ = {
-			isa = PBXGroup;
-			children = (
-				8B026A102F3BCF250047635C /* ActivityIndicator.swift */,
-				8B026A112F3BCF250047635C /* ButtonWithState.swift */,
-				8B026A122F3BCF250047635C /* CustomNavigationStateView.swift */,
-				8B026A132F3BCF250047635C /* FilledButtonWithState.swift */,
-				8B026A142F3BCF250047635C /* ImageButtonWithState.swift */,
-				8B026A152F3BCF250047635C /* LoaderView.swift */,
-				8B026A162F3BCF250047635C /* PickerWithState.swift */,
-				8B026A172F3BCF250047635C /* ProgressView.swift */,
-				8B026A182F3BCF250047635C /* TextFieldWithState.swift */,
-				8B026A192F3BCF250047635C /* TextWithState.swift */,
-			);
-			path = UI;
-			sourceTree = "<group>";
-		};
-		8B026A4A2F3BD1220047635C /* Navigation */ = {
-			isa = PBXGroup;
-			children = (
-				8B026A492F3BD1220047635C /* NavigationRouter.swift */,
-			);
-			path = Navigation;
-			sourceTree = "<group>";
-		};
-		8B6BBAA42D6A1EB400408370 /* Utils */ = {
-			isa = PBXGroup;
-			children = (
-				8B6BBAA52D6A1EBC00408370 /* KoinHelper.swift */,
-			);
-			path = Utils;
-			sourceTree = "<group>";
-		};
-		8B6BBAA72D6A1F6200408370 /* Base */ = {
-			isa = PBXGroup;
-			children = (
-				8B6BBAA82D6A1F7E00408370 /* BaseViewModel.swift */,
-				8B6BBAA92D6A1F7E00408370 /* ContainerEmptyView.swift */,
-				8B6BBAAA2D6A1F7E00408370 /* ContainerModel.swift */,
-				8B6BBAAB2D6A1F7E00408370 /* ContainerView.swift */,
-				8B6BBAAC2D6A1F7E00408370 /* IModel.swift */,
-				8B6BBAAD2D6A1F7E00408370 /* IModelView.swift */,
-				8B6BBAAE2D6A1F7E00408370 /* LazyView.swift */,
-			);
-			path = Base;
-			sourceTree = "<group>";
-		};
-		8B6BBAB82D6A210100408370 /* Services */ = {
-			isa = PBXGroup;
-			children = (
-				8B6BBAB92D6A210E00408370 /* ContentService.swift */,
-				8B6BBAC32D6A246200408370 /* NavigationService.swift */,
-			);
-			path = Services;
-			sourceTree = "<group>";
-		};
-		8B6BBABE2D6A246000408370 /* DI */ = {
-			isa = PBXGroup;
-			children = (
-				8B6BBABB2D6A246000408370 /* Configurator.swift */,
-				8B6BBABC2D6A246000408370 /* Injected.swift */,
-				8B6BBABD2D6A246000408370 /* ServiceLocator.swift */,
-			);
-			path = DI;
-			sourceTree = "<group>";
-		};
-		8B6BBB022D6DF12900408370 /* Common */ = {
-			isa = PBXGroup;
-			children = (
-				8BF8F79F2D7465B80024E341 /* UIUtils */,
-				8B9E8BD92D7347BF00CCEBE8 /* Blocks.swift */,
-				8B6BBB032D6DF14000408370 /* Extensions */,
-				8B6BBABE2D6A246000408370 /* DI */,
-				8B6BBAB82D6A210100408370 /* Services */,
-			);
-			path = Common;
-			sourceTree = "<group>";
-		};
-		8B6BBB032D6DF14000408370 /* Extensions */ = {
-			isa = PBXGroup;
-			children = (
-				8BD78DE52D79EB990038FBA5 /* NavigationController+Gesture.swift */,
-				8BC84B672D76FCB800392913 /* View+Hidden.swift */,
-				8B6BBB062D6DF29800408370 /* Colors.swift */,
-				8B6BBB042D6DF14900408370 /* View+Corners.swift */,
-				8B999AAA2F3BD2220047635C /* StringResource+Extensions.swift */,
-			);
-			path = Extensions;
-			sourceTree = "<group>";
-		};
-		8B77E9142D741BDF007CB6C9 /* Kotlin */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = Kotlin;
-			sourceTree = "<group>";
-		};
-		8BF8F79F2D7465B80024E341 /* UIUtils */ = {
-			isa = PBXGroup;
-			children = (
-				8BF8F7A02D7465C30024E341 /* UIUtils.swift */,
-			);
-			path = UIUtils;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -485,7 +305,7 @@
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-				"$(SRCROOT)/../composeApp/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
+					"$(SRCROOT)/../composeApp/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
 				);
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -494,11 +314,11 @@
 					"@executable_path/Frameworks",
 				);
 				OTHER_LDFLAGS = (
-				"$(inherited)",
-				"-framework",
-				ComposeApp,
-				"-lsqlite3",
-			);
+					"$(inherited)",
+					"-framework",
+					ComposeApp,
+					"-lsqlite3",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = orgIdentifier.iosApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -515,7 +335,7 @@
 				ENABLE_PREVIEWS = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
-				"$(SRCROOT)/../composeApp/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
+					"$(SRCROOT)/../composeApp/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
 				);
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -524,11 +344,11 @@
 					"@executable_path/Frameworks",
 				);
 				OTHER_LDFLAGS = (
-				"$(inherited)",
-				"-framework",
-				ComposeApp,
-				"-lsqlite3",
-			);
+					"$(inherited)",
+					"-framework",
+					ComposeApp,
+					"-lsqlite3",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = orgIdentifier.iosApp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;

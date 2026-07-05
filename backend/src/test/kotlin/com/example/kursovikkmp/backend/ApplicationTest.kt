@@ -7,6 +7,7 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
@@ -41,6 +42,12 @@ class ApplicationTest {
         val products = client.get("/api/v1/products/popular?limit=2")
         assertEquals(HttpStatusCode.OK, products.status)
         assertEquals(2, products.bodyJson().jsonArray.size)
+        val imageUrl = products.bodyJson().jsonArray.first().jsonObject["imageUrls"]?.jsonArray?.first()?.jsonPrimitive?.content
+        assertEquals(true, imageUrl?.startsWith("http://127.0.0.1:8080/images/products/"))
+
+        val productImage = client.get("/images/products/headphones.jpg")
+        assertEquals(HttpStatusCode.OK, productImage.status)
+        assertEquals(ContentType.Image.PNG.toString(), productImage.headers[HttpHeaders.ContentType]?.substringBefore(";"))
     }
 
     @Test

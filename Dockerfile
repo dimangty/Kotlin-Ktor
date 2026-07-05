@@ -1,10 +1,10 @@
-FROM gradle:8.14.3-jdk17-alpine AS builder
+FROM gradle:8.14.3-jdk17 AS builder
 
 WORKDIR /workspace
 COPY . .
 RUN ./gradlew :backend:installDist --no-daemon
 
-FROM eclipse-temurin:17-jre-alpine
+FROM eclipse-temurin:17-jre
 
 WORKDIR /app
 COPY --from=builder /workspace/backend/build/install/backend /app

@@ -139,9 +139,21 @@ internal class KeycloakAuthBackend private constructor(
     }
 
     fun userId(accessToken: String): String {
+        return principal(accessToken).userId
+    }
+
+    fun principal(accessToken: String): AuthenticatedPrincipal {
         verifyJwt(accessToken)
-        return jwtSubject(accessToken)
+        val payload = decodeJwtJson(accessToken.split(".")[1])
+        val userId = payload["sub"]?.jsonPrimitive?.content
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token subject is missing")
+        val email = payload["email"]?.jsonPrimitive?.content
+            ?: payload["preferred_username"]?.jsonPrimitive?.content
+        val fullName = payload["name"]?.jsonPrimitive?.content
+            ?: payload["given_name"]?.jsonPrimitive?.content
+            ?: email
+            ?: userId
+        return AuthenticatedPrincipal(userId, email, fullName)
     }
 
     private fun createKeycloakUser(request: RegisterRequest, userId: String) {
@@ -317,6 +329,8 @@ internal class KeycloakAuthBackend private constructor(
         }
     }
 }
+
+internal data class AuthenticatedPrincipal(val userId: String, val email: String?, val fullName: String)
 
 internal object Passwords {
     private val random = SecureRandom()
