@@ -145,7 +145,8 @@ internal class RequestExecutor(
                 setBody(RefreshRequest(refreshToken))
             }
             if (!response.status.isSuccess()) {
-                backendSession.clearTokens()
+                val shouldClear = response.status.value == 401
+                if (shouldClear) backendSession.clearTokens()
                 lastRefreshResult = false
                 lastRefreshTime = now
                 return@runCatching false
@@ -159,8 +160,12 @@ internal class RequestExecutor(
             lastRefreshResult = true
             lastRefreshTime = now
             true
-        }.getOrElse {
-            backendSession.clearTokens()
+        }.getOrElse { e ->
+            // Сохраняем токены при сетевых ошибках — сессия не должна пропадать без явного 401.
+            when (e) {
+                is IOException -> { /* network error, tokens remain valid */ }
+                else -> backendSession.clearTokens()
+            }
             lastRefreshResult = false
             lastRefreshTime = currentTimeMs()
             false

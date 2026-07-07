@@ -46,16 +46,18 @@ internal object DatabaseFactory {
         val user = System.getenv("POSTGRES_USER") ?: "shopkmp"
         val dbPassword = System.getenv("POSTGRES_PASSWORD") ?: "shopkmp_secret"
 
-        // Flyway миграции — создаём схему по ERD из README
-        runCatching {
+        // Flyway миграции — создаём схему по ERD из README.
+        // Fail-fast: если миграция упала, приложение не стартует.
+        try {
             Flyway.configure()
                 .dataSource(jdbcUrl, user, dbPassword)
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .load()
                 .migrate()
-        }.onFailure { error ->
-            System.err.println("Flyway migration failed: ${error.message}")
+        } catch (error: Exception) {
+            System.err.println("Flyway migration failed, aborting startup: ${error.message}")
+            throw error
         }
 
         // HikariCP — пул соединений
@@ -148,6 +150,7 @@ internal object DatabaseFactory {
                 it[ProductsTable.rating] = p.rating
                 it[ProductsTable.isActive] = true
                 it[ProductsTable.soldLast30Days] = p.soldLast30Days
+                it[ProductsTable.createdAt] = now()
             }
             ProductImagesTable.insert {
                 it[ProductImagesTable.productId] = p.id

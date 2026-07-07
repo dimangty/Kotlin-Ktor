@@ -53,7 +53,7 @@ fun Application.module() {
     // Инициализация PostgreSQL через HikariCP + Flyway-миграции.
     // Если БД не настроена — работает в in-memory режиме (для тестов/local).
     DatabaseFactory.init()
-    val store = ShopStore(NoOpBackendStateStore)
+    val store = ShopStore()
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
 
     install(ContentNegotiation) {

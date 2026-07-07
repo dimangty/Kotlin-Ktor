@@ -200,7 +200,7 @@ internal data class UpsertAddressRequest(
 )
 
 @Serializable
-internal enum class PaymentStatus { PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED }
+internal enum class PaymentStatus { PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED, CANCELLED }
 
 @Serializable
 internal data class PaymentDto(
@@ -266,6 +266,7 @@ internal data class ProductRecord(
     val imageUrls: List<String>,
     val isActive: Boolean,
     val soldLast30Days: Int,
+    val createdAt: String = "",
 ) {
     fun salePrice(): BigDecimal = discountPrice ?: price
     fun toDto() = ProductDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, isActive)

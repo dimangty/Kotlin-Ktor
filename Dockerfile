@@ -5,7 +5,6 @@ WORKDIR /workspace
 # Минимальный settings.gradle.kts только для backend: Gradle не конфигурирует
 # composeApp (Android Gradle Plugin) и iOS-модули, которым нужен Android SDK.
 # Это решает "SDK location not found" при сборке в контейнере без Android SDK.
-COPY settings.gradle.kts backend-settings.gradle.kts
 RUN printf 'rootProject.name = "ShopKMP-backend"\ninclude(":backend")\n' > settings.gradle.kts
 
 # Сначала копируем файлы сборки для кэширования слоёв

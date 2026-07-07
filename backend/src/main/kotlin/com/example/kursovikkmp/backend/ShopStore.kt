@@ -16,27 +16,10 @@ import org.jetbrains.exposed.sql.*
 
 // ShopStore — слой доступа к данным через Exposed (PostgreSQL).
 // Методы выполняются в транзакциях, состояние хранится в БД (Flyway-миграции).
-internal class ShopStore(
-    @Suppress("unused") private val stateStore: BackendStateStore,
-) {
+internal class ShopStore {
     private val keycloak = KeycloakAuthBackend.fromEnvironment()
     private val localAuthEnabled = authBackendMode() == "local"
     private val sessions = TokenService()
-    private var nextOrderNumber: Int = 1042
-
-    private val electronicsId = "11111111-1111-1111-1111-111111111111"
-    private val homeId = "22222222-2222-2222-2222-222222222222"
-    private val sportId = "33333333-3333-3333-3333-333333333333"
-    private val kidsId = "44444444-4444-4444-4444-444444444444"
-    private val audioId = "55555555-5555-5555-5555-555555555555"
-
-    private val categories = listOf(
-        CategoryDto(electronicsId, "Электроника", null, "/icons/electronics.svg", 10),
-        CategoryDto(homeId, "Дом", null, "/icons/home.svg", 20),
-        CategoryDto(sportId, "Спорт", null, "/icons/sport.svg", 30),
-        CategoryDto(kidsId, "Дети", null, "/icons/kids.svg", 40),
-        CategoryDto(audioId, "Наушники", electronicsId, "/icons/headphones.svg", 10),
-    )
 
     fun register(request: RegisterRequest): TokenResponse = locked {
         validateEmail(request.email)
@@ -53,7 +36,7 @@ internal class ShopStore(
             UsersTable.insert {
                 it[UsersTable.id] = uuidFrom(newUserId)
                 it[UsersTable.email] = email
-                it[UsersTable.passwordHash] = Passwords.hash(request.password)
+                it[UsersTable.passwordHash] = if (keycloak != null) "" else Passwords.hash(request.password)
                 it[UsersTable.fullName] = request.fullName.trim()
                 it[UsersTable.phone] = request.phone.trim()
                 it[UsersTable.avatarUrl] = null
@@ -228,7 +211,10 @@ internal class ShopStore(
     fun loginByPin(request: PinLoginRequest): TokenResponse = locked {
         val deviceId = parseUuid(request.deviceId)
         val record = transaction {
-            val row = DevicePinsTable.selectAll().where { DevicePinsTable.deviceId eq deviceId }.singleOrNull()
+            // Уникальный индекс — (userId, deviceId); deviceId генерируется клиентом как UUID v4.
+            // Теоретически возможен коллизия deviceId между пользователями; в этом случае
+            // firstOrNull() возвращает первую запись (практически нереализуемый сценарий).
+            val row = DevicePinsTable.selectAll().where { DevicePinsTable.deviceId eq deviceId }.firstOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN is not set")
             row.toPinRecord()
         }
@@ -336,12 +322,19 @@ internal class ShopStore(
     }
 
     fun getCategories(parentId: String?): List<CategoryDto> = locked {
-        categories.filter { it.parentId == parentId }.sortedBy { it.sortOrder }
+        transaction {
+            CategoriesTable.selectAll().where {
+                if (parentId == null) CategoriesTable.parentId.isNull()
+                else CategoriesTable.parentId eq uuidFrom(parentId)
+            }.orderBy(CategoriesTable.sortOrder).map { it.toCategoryDto() }
+        }
     }
 
     fun getCategory(id: String): CategoryDto = locked {
-        categories.firstOrNull { it.id == id }
-            ?: throw ApiException(HttpStatusCode.NotFound, "CATEGORY_NOT_FOUND", "Category not found")
+        transaction {
+            CategoriesTable.selectAll().where { CategoriesTable.id eq uuidFrom(id) }.singleOrNull()?.toCategoryDto()
+                ?: throw ApiException(HttpStatusCode.NotFound, "CATEGORY_NOT_FOUND", "Category not found")
+        }
     }
 
     fun getProduct(id: String): ProductDto = locked {
@@ -366,7 +359,7 @@ internal class ShopStore(
                 "price_asc" -> filtered.sortedBy { it.salePrice() }
                 "price_desc" -> filtered.sortedByDescending { it.salePrice() }
                 "rating" -> filtered.sortedByDescending { it.rating }
-                "new" -> filtered.asReversed()
+                "new" -> filtered.sortedWith(compareByDescending<ProductRecord> { it.createdAt }.thenBy { it.name })
                 else -> filtered.sortedBy { it.name }
             }
             sorted.map { it.toSummaryDto() }.page(page, size)
@@ -539,7 +532,7 @@ internal class ShopStore(
             val orderId = uuid()
             val paymentId = uuid()
             val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
-            val orderNumber = nextOrderNumber++
+            val orderNumber = (OrdersTable.selectAll().maxOfOrNull { it[OrdersTable.number] } ?: 1041) + 1
             OrdersTable.insert {
                 it[OrdersTable.id] = uuidFrom(orderId)
                 it[OrdersTable.number] = orderNumber
@@ -618,7 +611,7 @@ internal class ShopStore(
             OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
                 it[OrdersTable.status] = OrderStatus.CANCELLED.name
             }
-            // Платёж: только CAPTURED → REFUNDED, PENDING → CANCELLED (не REFUNDED)
+            // Платёж: CAPTURED/AUTHORIZED → REFUNDED, PENDING → CANCELLED
             row[OrdersTable.paymentId]?.let { paymentId ->
                 val paymentRow = PaymentsTable.selectAll().where { PaymentsTable.id eq paymentId }.singleOrNull()
                 if (paymentRow != null) {
@@ -626,7 +619,7 @@ internal class ShopStore(
                     val nextPaymentStatus = if (paymentStatus == PaymentStatus.CAPTURED || paymentStatus == PaymentStatus.AUTHORIZED) {
                         PaymentStatus.REFUNDED
                     } else {
-                        PaymentStatus.FAILED
+                        PaymentStatus.CANCELLED
                     }
                     PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
                         it[PaymentsTable.status] = nextPaymentStatus.name
@@ -854,11 +847,12 @@ internal class ShopStore(
     }
 
     private fun categoryWithDescendants(categoryId: String): Set<String> {
+        val allCategories = CategoriesTable.selectAll().map { it.toCategoryDto() }
         val result = linkedSetOf(categoryId)
         var changed = true
         while (changed) {
             changed = false
-            categories.filter { it.parentId in result && it.id !in result }.forEach {
+            allCategories.filter { it.parentId in result && it.id !in result }.forEach {
                 result += it.id
                 changed = true
             }
@@ -906,6 +900,14 @@ internal class ShopStore(
 
 // Extension functions to convert ResultRow to records/DTOs
 
+private fun org.jetbrains.exposed.sql.ResultRow.toCategoryDto(): CategoryDto = CategoryDto(
+    id = this[CategoriesTable.id].toString(),
+    name = this[CategoriesTable.name],
+    parentId = this[CategoriesTable.parentId]?.toString(),
+    iconUrl = this[CategoriesTable.iconUrl],
+    sortOrder = this[CategoriesTable.sortOrder],
+)
+
 private fun org.jetbrains.exposed.sql.ResultRow.toUserRecord(): UserRecord = UserRecord(
     id = this[UsersTable.id].toString(),
     email = this[UsersTable.email],
@@ -934,6 +936,7 @@ private fun org.jetbrains.exposed.sql.ResultRow.toProductRecord(): ProductRecord
             .map { row -> productImageUrl(row[ProductImagesTable.url]) },
         isActive = this[ProductsTable.isActive],
         soldLast30Days = this[ProductsTable.soldLast30Days],
+        createdAt = this[ProductsTable.createdAt],
     )
 }
 

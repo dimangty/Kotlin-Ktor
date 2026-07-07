@@ -126,7 +126,9 @@ class BackendShopRepository(
 
         order.paymentId?.let { paymentId ->
             if (shopApi.confirmPayment(paymentId) is RemoteResult.Error) {
-                return null
+                // Возвращаем созданный заказ, даже если подтверждение оплаты не прошло —
+                // заказ существует со статусом CREATED, оплата PENDING, можно подтвердить позже.
+                return order.toDomain(deliveryAddress = address.trim(), paymentMethodOverride = paymentMethod)
             }
         }
 

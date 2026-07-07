@@ -33,8 +33,9 @@ class AuthServiceImpl(
         return when (authApi.getSession()) {
             is RemoteResult.Success -> true
             is RemoteResult.Error -> {
-                // RequestExecutor уже пытался refresh при 401. Если refresh не помог — токены сброшены.
-                !hasSavedSession() && false
+                // RequestExecutor уже очистил токены при неудачном refresh;
+                // сессию восстановить невозможно.
+                false
             }
         }
     }

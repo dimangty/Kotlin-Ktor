@@ -25,8 +25,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 internal class TokenService {
-    private val accessTokens = linkedMapOf<String, TokenRecord>()
-    private val refreshTokens = linkedMapOf<String, TokenRecord>()
+    private val accessTokens = java.util.concurrent.ConcurrentHashMap<String, TokenRecord>()
+    private val refreshTokens = java.util.concurrent.ConcurrentHashMap<String, TokenRecord>()
     private val accessTtlSeconds = 300L
     private val refreshTtlSeconds = 2_592_000L
 
@@ -38,12 +38,8 @@ internal class TokenService {
             object : java.util.TimerTask() {
                 override fun run() {
                     val now = Instant.now()
-                    synchronized(accessTokens) {
-                        accessTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
-                    }
-                    synchronized(refreshTokens) {
-                        refreshTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
-                    }
+                    accessTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
+                    refreshTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
                 }
             },
             cleanupInterval,
@@ -294,8 +290,22 @@ internal class KeycloakAuthBackend private constructor(
         if (payload["iss"]?.jsonPrimitive?.content != issuer) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid issuer")
         }
+        val audValues = payload["aud"]?.let { aud ->
+            when (aud) {
+                is kotlinx.serialization.json.JsonPrimitive -> listOf(aud.content)
+                is kotlinx.serialization.json.JsonArray -> aud.map { it.jsonPrimitive.content }
+                else -> emptyList()
+            }
+        } ?: emptyList()
+        val azpValue = payload["azp"]?.jsonPrimitive?.content
+        if (clientId !in audValues && clientId != azpValue) {
+            if (audValues.isNotEmpty()) {
+                throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid audience")
+            }
+        }
         val exp = payload["exp"]?.jsonPrimitive?.content?.toLongOrNull()
-        if (exp != null && Instant.ofEpochSecond(exp).isBefore(Instant.now())) {
+            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token expiration is missing")
+        if (Instant.ofEpochSecond(exp).isBefore(Instant.now())) {
             throw ApiException(HttpStatusCode.Unauthorized, "TOKEN_EXPIRED", "Token expired")
         }
         val key = publicKey(header["kid"]?.jsonPrimitive?.content)

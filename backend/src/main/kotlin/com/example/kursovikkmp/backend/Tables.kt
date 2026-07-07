@@ -38,6 +38,7 @@ internal object ProductsTable : Table("products") {
     val rating = double("rating").default(0.0)
     val isActive = bool("is_active").default(true)
     val soldLast30Days = integer("sold_last_30_days").default(0)
+    val createdAt = varchar("created_at", 64).default("")
     override val primaryKey = PrimaryKey(id)
 }
 
