@@ -8,6 +8,7 @@ import com.example.kursovikkmp.home.domain.ShopProduct
 import com.example.kursovikkmp.home.domain.ShopRepository
 import com.example.kursovikkmp.network.shop.AddCartItemRequest
 import com.example.kursovikkmp.network.shop.AddressDto
+import com.example.kursovikkmp.network.shop.CartDto
 import com.example.kursovikkmp.network.shop.CategoryDto
 import com.example.kursovikkmp.network.shop.CreateOrderRequest
 import com.example.kursovikkmp.network.shop.OrderDto
@@ -57,11 +58,22 @@ class BackendShopRepository(
             is RemoteResult.Success ->
                 response.data.items.mapNotNull { item ->
                     getProduct(item.productId)?.let { product ->
-                        ShopCartItem(product = product, quantity = item.quantity)
+                        ShopCartItem(
+                            product = product,
+                            quantity = item.quantity,
+                            serverTotalRub = null,
+                        )
                     }
                 }
 
             is RemoteResult.Error -> emptyList()
+        }
+
+    // Возвращает серверный totalAmount корзины (M8: клиент не считает сумму сам).
+    suspend fun getCartTotal(): Double? =
+        when (val response = shopApi.getCart()) {
+            is RemoteResult.Success -> response.data.totalAmount.toRubDouble()
+            is RemoteResult.Error -> null
         }
 
     override suspend fun getOrders(): List<ShopOrder> {
@@ -93,13 +105,12 @@ class BackendShopRepository(
                 }
         }
 
+    // M7: переиспользует существующий адрес, если он уже сохранён.
     override suspend fun checkout(address: String, paymentMethod: ShopPaymentMethod): ShopOrder? {
         if (address.isBlank()) return null
 
-        val addressId = when (val addressResponse = shopApi.createAddress(address.toAddressRequest())) {
-            is RemoteResult.Success -> addressResponse.data.id
-            is RemoteResult.Error -> return null
-        }
+        val addressRequest = address.toAddressRequest()
+        val addressId = findOrCreateAddress(addressRequest) ?: return null
 
         val order = when (
             val orderResponse = shopApi.createOrder(
@@ -122,13 +133,29 @@ class BackendShopRepository(
         return order.toDomain(deliveryAddress = address.trim(), paymentMethodOverride = paymentMethod)
     }
 
+    // M7: ищет существующий адрес с теми же полями перед созданием нового.
+    private suspend fun findOrCreateAddress(request: UpsertAddressRequest): String? {
+        val existing = loadAddresses()
+        val match = existing.firstOrNull { addr ->
+            addr.city.trim().equals(request.city.trim(), ignoreCase = true) &&
+                addr.street.trim().equals(request.street.trim(), ignoreCase = true) &&
+                addr.house.trim().equals(request.house.trim(), ignoreCase = true) &&
+                addr.apartment.trim().equals(request.apartment.trim(), ignoreCase = true)
+        }
+        if (match != null) return match.id
+        return when (val addressResponse = shopApi.createAddress(request)) {
+            is RemoteResult.Success -> addressResponse.data.id
+            is RemoteResult.Error -> null
+        }
+    }
+
     private suspend fun ProductSummaryDto.toDomain(): ShopProduct =
         ShopProduct(
             id = id,
             name = name,
             category = categoryNames()[categoryId] ?: categoryId,
             description = description,
-            priceRub = (discountPrice ?: price).toRubInt(),
+            priceRub = (discountPrice ?: price).toRubDouble(),
             stock = stock,
             rating = rating,
             reviews = 0,
@@ -141,26 +168,30 @@ class BackendShopRepository(
             name = name,
             category = categoryNames()[categoryId] ?: categoryId,
             description = description,
-            priceRub = (discountPrice ?: price).toRubInt(),
+            priceRub = (discountPrice ?: price).toRubDouble(),
             stock = stock,
             rating = rating,
             reviews = 0,
             imageUrl = imageUrls.firstOrNull(),
         )
 
-    private suspend fun OrderDto.toDomain(
+    // M9: полное маппинг статусов заказа из README.
+    private fun OrderDto.toDomain(
         deliveryAddress: String? = null,
         paymentMethodOverride: ShopPaymentMethod? = null,
     ): ShopOrder =
         ShopOrder(
             number = number,
             status = when (status) {
+                "CREATED" -> ShopOrderStatus.Created
+                "PAID" -> ShopOrderStatus.Paid
+                "ASSEMBLING" -> ShopOrderStatus.Assembling
                 "DELIVERING" -> ShopOrderStatus.Delivering
                 "COMPLETED" -> ShopOrderStatus.Completed
                 "CANCELLED" -> ShopOrderStatus.Cancelled
                 else -> ShopOrderStatus.Created
             },
-            totalRub = totalAmount.toRubInt(),
+            totalRub = totalAmount.toRubDouble(),
             deliveryAddress = deliveryAddress ?: deliveryAddressId,
             paymentMethod = paymentMethodOverride ?: ShopPaymentMethod.Card,
         )
@@ -192,13 +223,33 @@ class BackendShopRepository(
             is RemoteResult.Error -> emptyList()
         }
 
+    // M7: улучшенный парсинг адреса — поддержка "город, улица, дом, квартира".
     private fun String.toAddressRequest(): UpsertAddressRequest {
         val normalized = trim()
-        return UpsertAddressRequest(
-            city = normalized.substringBefore(",").ifBlank { normalized },
-            street = normalized.substringAfter(",", "").trim().ifBlank { normalized },
-            house = "1",
-        )
+        val parts = normalized.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        return when {
+            parts.size >= 4 -> UpsertAddressRequest(
+                city = parts[0],
+                street = parts[1],
+                house = parts[2],
+                apartment = parts[3],
+            )
+            parts.size == 3 -> UpsertAddressRequest(
+                city = parts[0],
+                street = parts[1],
+                house = parts[2],
+            )
+            parts.size == 2 -> UpsertAddressRequest(
+                city = parts[0],
+                street = parts[1],
+                house = "1",
+            )
+            else -> UpsertAddressRequest(
+                city = normalized,
+                street = normalized,
+                house = "1",
+            )
+        }
     }
 
     private fun AddressDto.toText(): String =
@@ -215,5 +266,6 @@ private fun ShopPaymentMethod.toBackend(): String =
         ShopPaymentMethod.OnDelivery -> "ON_DELIVERY"
     }
 
-private fun String.toRubInt(): Int =
-    substringBefore('.').toIntOrNull() ?: toDoubleOrNull()?.toInt() ?: 0
+// M8: сохраняем копейки как Double, не отбрасываем дробную часть.
+private fun String.toRubDouble(): Double =
+    toDoubleOrNull() ?: substringBefore('.').toDoubleOrNull() ?: 0.0

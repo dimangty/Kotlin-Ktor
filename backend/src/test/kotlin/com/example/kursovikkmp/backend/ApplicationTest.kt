@@ -23,8 +23,16 @@ import kotlin.test.assertTrue
 class ApplicationTest {
     private val json = Json { ignoreUnknownKeys = true }
 
-    init {
+    // L8: настройки moved to @BeforeTest instead of init block — тесты не зависят от порядка.
+    @org.junit.Before
+    fun setUp() {
         System.setProperty("shopkmp.auth.backend", "local")
+    }
+
+    @org.junit.After
+    fun tearDown() {
+        System.clearProperty("shopkmp.auth.backend")
+        System.clearProperty("shopkmp.admin.emails")
     }
 
     @Test
@@ -75,14 +83,14 @@ class ApplicationTest {
 
         val pin = client.postJson(
             "/api/v1/auth/pin",
-            """{"deviceId":"device-1","deviceName":"Pixel 8","pin":"4821"}""",
+            """{"deviceId":"11111111-1111-1111-1111-111111111110","deviceName":"Pixel 8","pin":"4821"}""",
             accessToken,
         )
         assertEquals(HttpStatusCode.Created, pin.status)
 
         val pinLogin = client.postJson(
             "/api/v1/auth/pin/login",
-            """{"deviceId":"device-1","pin":"4821"}""",
+            """{"deviceId":"11111111-1111-1111-1111-111111111110","pin":"4821"}""",
         )
         assertEquals(HttpStatusCode.OK, pinLogin.status)
         val pinAccessToken = pinLogin.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content

@@ -90,7 +90,7 @@ data class ProductUiState(
     val name: String,
     val category: String,
     val description: String,
-    val price: Int,
+    val price: Double,
     val priceText: String,
     val stock: Int,
     val rating: Double,

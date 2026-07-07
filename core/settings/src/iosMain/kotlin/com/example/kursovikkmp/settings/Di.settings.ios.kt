@@ -1,16 +1,15 @@
 package com.example.kursovikkmp.settings
 
-import com.russhwolf.settings.NSUserDefaultsSettings
+import com.russhwolf.settings.KeychainSettings
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
 actual val moduleSettings: Module = module {
     single {
-        AppSettings(
-            NSUserDefaultsSettings.Factory()
-                .create(name = SETTINGS_NAME)
-        )
+        // Токены и сессионные данные хранятся в iOS Keychain (защищённое хранилище),
+        // что соответствует ТЗ: "Refresh-токен хранится в защищённом хранилище устройства".
+        AppSettings(KeychainSettings(service = SETTINGS_NAME))
     }
 }
 
-private const val SETTINGS_NAME = "shopkmp_settings"
+private const val SETTINGS_NAME = "shopkmp"

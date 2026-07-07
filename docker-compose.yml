@@ -22,6 +22,8 @@ services:
       KEYCLOAK_ADMIN_PASSWORD: admin_secret
       OPENSEARCH_URL: http://opensearch:9200
       ACCESS_LOG_PATH: /var/log/shopkmp/shopkmp.access.log
+      PAYMENT_WEBHOOK_SECRET: shopkmp_webhook_secret_2026
+      ADMIN_EMAILS: admin@shopkmp.local
     volumes:
       # Ktor backend пишет JSON access-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
       - app_logs:/var/log/shopkmp
@@ -80,6 +82,7 @@ services:
     command:
       - start-dev
       - --import-realm
+      - --features=token-exchange
     ports:
       - "8180:8080"
     environment:

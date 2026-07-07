@@ -26,6 +26,19 @@ class AuthServiceImpl(
     override fun hasSavedSession(): Boolean =
         backendSession.accessToken.isNotBlank() || backendSession.refreshToken.isNotBlank()
 
+    // M1: тихое восстановление сессии — проверяет access token на сервере,
+    // при 401 пытается refresh, при неудаче очищает токены.
+    override suspend fun restoreSession(): Boolean {
+        if (!hasSavedSession()) return false
+        return when (authApi.getSession()) {
+            is RemoteResult.Success -> true
+            is RemoteResult.Error -> {
+                // RequestExecutor уже пытался refresh при 401. Если refresh не помог — токены сброшены.
+                !hasSavedSession() && false
+            }
+        }
+    }
+
     override fun shouldCreatePinAfterPasswordLogin(): Boolean =
         !backendSession.isPinConfigured
 
@@ -84,12 +97,42 @@ class AuthServiceImpl(
             is RemoteResult.Error -> Result.failure(AuthError.InvalidPin)
         }
 
-    override suspend fun loginByPin(pin: String): Result<Unit> =
-        requestTokens(
-            request = { authApi.loginByPin(PinLoginRequest(deviceId = backendSession.deviceId, pin = pin)) },
-            error = AuthError.InvalidPin,
-            onSuccess = { backendSession.markPinUsed() },
-        )
+    override suspend fun loginByPin(pin: String): Result<Unit> {
+        val response = authApi.loginByPin(PinLoginRequest(deviceId = backendSession.deviceId, pin = pin))
+        return when (response) {
+            is RemoteResult.Success -> {
+                backendSession.saveTokens(
+                    userId = response.data.userId,
+                    accessToken = response.data.accessToken,
+                    refreshToken = response.data.refreshToken,
+                )
+                backendSession.markPinUsed()
+                Result.success(Unit)
+            }
+            is RemoteResult.Error -> {
+                // M6: маппим errorCode и details в типизированные ошибки
+                val error = when (response) {
+                    is RemoteResult.Error.ServerError -> {
+                        when (response.errorCode) {
+                            "INVALID_PIN" -> {
+                                val attemptsLeft = response.details?.get("attemptsLeft")?.toIntOrNull()
+                                if (attemptsLeft != null) AuthError.InvalidPinWithAttempts(attemptsLeft)
+                                else AuthError.InvalidPin
+                            }
+                            "PIN_LOCKED" -> {
+                                val lockedUntil = response.details?.get("lockedUntil")
+                                if (lockedUntil != null) AuthError.PinLocked(lockedUntil)
+                                else AuthError.InvalidPin
+                            }
+                            else -> AuthError.InvalidPin
+                        }
+                    }
+                    else -> AuthError.InvalidPin
+                }
+                Result.failure(error)
+            }
+        }
+    }
 
     override suspend fun getPinDevices(): List<AuthPinDevice> {
         if (!backendSession.isPinConfigured || backendSession.accessToken.isBlank()) {

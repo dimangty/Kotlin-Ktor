@@ -30,6 +30,27 @@ internal class TokenService {
     private val accessTtlSeconds = 300L
     private val refreshTtlSeconds = 2_592_000L
 
+    init {
+        // L5: периодическая очистка просроченных токенов — предотвращает неограниченный рост памяти.
+        val cleanupInterval = accessTtlSeconds * 1000
+        val timer = java.util.Timer("TokenService-cleanup", true)
+        timer.scheduleAtFixedRate(
+            object : java.util.TimerTask() {
+                override fun run() {
+                    val now = Instant.now()
+                    synchronized(accessTokens) {
+                        accessTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
+                    }
+                    synchronized(refreshTokens) {
+                        refreshTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
+                    }
+                }
+            },
+            cleanupInterval,
+            cleanupInterval,
+        )
+    }
+
     fun issue(userId: String): IssuedToken {
         val access = "test-access-${uuid()}"
         val refresh = "test-refresh-${uuid()}"
@@ -153,7 +174,37 @@ internal class KeycloakAuthBackend private constructor(
             ?: payload["given_name"]?.jsonPrimitive?.content
             ?: email
             ?: userId
-        return AuthenticatedPrincipal(userId, email, fullName)
+        val roles = extractRoles(payload)
+        return AuthenticatedPrincipal(userId, email, fullName, roles)
+    }
+
+    fun changePassword(userId: String, newPassword: String) {
+        val token = adminAccessToken()
+        val body = """{"type":"password","value":"${json(newPassword)}","temporary":false}"""
+        val response = client.send(
+            HttpRequest.newBuilder(URI.create("$baseUrl/admin/realms/$realm/users/$userId/reset-password"))
+                .header(HttpHeaders.Authorization, "Bearer $token")
+                .header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                .PUT(HttpRequest.BodyPublishers.ofString(body))
+                .build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+        if (response.statusCode() !in setOf(200, 204)) {
+            throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", "Failed to change password: ${response.body()}")
+        }
+    }
+
+    private fun extractRoles(payload: JsonObject): Set<String> {
+        val roles = mutableSetOf<String>()
+        payload["realm_access"]?.jsonObject?.get("roles")?.jsonArray?.forEach { role ->
+            roles.add(role.jsonPrimitive.content)
+        }
+        payload["resource_access"]?.jsonObject?.forEach { (_, access) ->
+            access.jsonObject["roles"]?.jsonArray?.forEach { role ->
+                roles.add(role.jsonPrimitive.content)
+            }
+        }
+        return roles
     }
 
     private fun createKeycloakUser(request: RegisterRequest, userId: String) {
@@ -330,7 +381,7 @@ internal class KeycloakAuthBackend private constructor(
     }
 }
 
-internal data class AuthenticatedPrincipal(val userId: String, val email: String?, val fullName: String)
+internal data class AuthenticatedPrincipal(val userId: String, val email: String?, val fullName: String, val roles: Set<String> = emptySet())
 
 internal object Passwords {
     private val random = SecureRandom()

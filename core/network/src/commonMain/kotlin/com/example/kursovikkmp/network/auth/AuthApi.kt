@@ -5,6 +5,7 @@ import com.example.kursovikkmp.network.api.request.DeleteRequest
 import com.example.kursovikkmp.network.api.request.GetRequest
 import com.example.kursovikkmp.network.api.request.PostRequest
 import com.example.kursovikkmp.network.api.request.PutRequest
+import com.example.kursovikkmp.network.profile.UserDto
 import com.example.kursovikkmp.remoteresult.RemoteResult
 
 class AuthApi internal constructor(
@@ -21,6 +22,10 @@ class AuthApi internal constructor(
 
     suspend fun refresh(request: RefreshRequest): RemoteResult<TokenResponse> =
         postRequest.post(path = "${ApiRoute.AUTH}/refresh", body = request)
+
+    // M1: тихое восстановление сессии на старте приложения.
+    suspend fun getSession(): RemoteResult<UserDto> =
+        getRequest.get(path = "${ApiRoute.AUTH}/session", requiresAuth = true)
 
     suspend fun createPin(request: PinSetRequest): RemoteResult<Unit> =
         postRequest.post(path = "${ApiRoute.AUTH}/pin", body = request, requiresAuth = true)

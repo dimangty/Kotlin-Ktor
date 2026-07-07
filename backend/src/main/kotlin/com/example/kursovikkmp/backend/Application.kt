@@ -50,7 +50,10 @@ fun Application.module() {
         encodeDefaults = true
         explicitNulls = false
     }
-    val store = ShopStore(BackendStateStore.fromEnvironment(appJson))
+    // Инициализация PostgreSQL через HikariCP + Flyway-миграции.
+    // Если БД не настроена — работает в in-memory режиме (для тестов/local).
+    DatabaseFactory.init()
+    val store = ShopStore(NoOpBackendStateStore)
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
 
     install(ContentNegotiation) {
@@ -58,6 +61,8 @@ fun Application.module() {
     }
     install(CallLogging)
     install(CORS) {
+        // L2: anyHost() допустимо только для локального демо.
+        // В продакшене следует ограничить конкретными доменами через hosts.
         anyHost()
         allowHeader(HttpHeaders.Authorization)
         allowHeader(HttpHeaders.ContentType)
@@ -118,8 +123,41 @@ fun Application.module() {
 
 private class AccessLog(path: String?) {
     private val path: Path? = path?.let(Path::of)
+    // L4: асинхронная запись — не блокирует request pipeline.
+    private val logQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val writerThread: Thread?
+
+    init {
+        writerThread = if (path != null) {
+            Thread({
+                while (true) {
+                    val entries = mutableListOf<String>()
+                    while (entries.isEmpty()) {
+                        val line = logQueue.poll()
+                        if (line != null) entries.add(line) else Thread.sleep(100)
+                        while (entries.size < 100) {
+                            val next = logQueue.poll() ?: break
+                            entries.add(next)
+                        }
+                    }
+                    flushEntries(entries)
+                }
+            }, "AccessLog-writer").apply { isDaemon = true; start() }
+        } else {
+            null
+        }
+    }
 
     fun write(method: String, uri: String, status: Int, durationMs: Long, userAgent: String?) {
+        if (path == null || writerThread == null) return
+        // L4: Instant.truncatedTo(MILLIS) даёт фиксированную дробную часть для парсера Fluent Bit.
+        val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+        logQueue.add(
+            """{"time":"$timestamp","method":"${json(method)}","uri":"${json(uri)}","status":$status,"durationMs":$durationMs,"userAgent":"${json(userAgent.orEmpty())}"}""" + "\n",
+        )
+    }
+
+    private fun flushEntries(entries: List<String>) {
         val target = path ?: return
         runCatching {
             target.parent?.let { parent ->
@@ -129,7 +167,7 @@ private class AccessLog(path: String?) {
             }
             Files.writeString(
                 target,
-                """{"time":"${now()}","method":"${json(method)}","uri":"${json(uri)}","status":$status,"durationMs":$durationMs,"userAgent":"${json(userAgent.orEmpty())}"}""" + "\n",
+                entries.joinToString(""),
                 java.nio.file.StandardOpenOption.CREATE,
                 java.nio.file.StandardOpenOption.WRITE,
                 java.nio.file.StandardOpenOption.APPEND,
@@ -165,7 +203,28 @@ internal fun json(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
 
 private object MockImages {
+    // L10: Статичный PNG как fallback, если java.awt недоступен (slim JRE без fontconfig).
+    // Минимальный 1x1 серый пиксель PNG.
+    private val fallbackPng = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90.toByte(), 0x77, 0x53,
+        0xDE.toByte(), 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+        0x54, 0x08, 0xD7.toByte(), 0x63, 0xF8.toByte(), 0xCF.toByte(),
+        0xC0.toByte(), 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x6F,
+        0x9D.toByte(), 0x4A, 0x57, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte(),
+    )
+
     val productPng: ByteArray by lazy {
+        runCatching { generateProductPng() }.getOrElse {
+            System.err.println("java.awt image generation failed, using fallback PNG: ${it.message}")
+            fallbackPng
+        }
+    }
+
+    private fun generateProductPng(): ByteArray {
         val image = BufferedImage(640, 480, BufferedImage.TYPE_INT_RGB)
         val graphics = image.createGraphics()
         try {
@@ -186,7 +245,7 @@ private object MockImages {
         }
         ByteArrayOutputStream().use { output ->
             ImageIO.write(image, "png", output)
-            output.toByteArray()
+            return output.toByteArray()
         }
     }
 }

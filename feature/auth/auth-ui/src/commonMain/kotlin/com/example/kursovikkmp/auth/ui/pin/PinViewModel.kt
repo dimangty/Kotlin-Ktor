@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.auth.ui.pin
 
 import androidx.lifecycle.viewModelScope
+import com.example.kursovikkmp.auth.domain.AuthError
 import com.example.kursovikkmp.auth.domain.AuthService
 import com.example.kursovikkmp.mvvm.BaseViewModel
 import com.example.kursovikkmp.navigation.NavigationAction
@@ -30,11 +31,11 @@ class PinViewModel(
     override fun processUiEvent(event: PinUiEvent) {
         when (event) {
             is PinUiEvent.OnPinChanged -> {
-                val pin = event.pin.filter { it.isDigit() }.take(4)
+                val pin = event.pin.filter { it.isDigit() }.take(MAX_PIN_LENGTH)
                 updateState { buildState(pin = pin, currentPinForChange = currentPinForChange, pinError = null) }
             }
             is PinUiEvent.OnDigitClicked -> {
-                val pin = (state.pin + event.digit.toString()).take(4)
+                val pin = (state.pin + event.digit.toString()).take(MAX_PIN_LENGTH)
                 updateState { buildState(pin = pin, currentPinForChange = currentPinForChange, pinError = null) }
             }
             PinUiEvent.OnBackspaceClicked -> {
@@ -55,7 +56,7 @@ class PinViewModel(
         currentPinForChange: String?,
         pinError: String?,
     ): PinState {
-        val isVerifyEnabled = pin.length == 4
+        val isVerifyEnabled = pin.length in MIN_PIN_LENGTH..MAX_PIN_LENGTH
         val headerTitle = if (mode == PinScreenMode.Change && currentPinForChange != null) {
             "Введите новый PIN"
         } else {
@@ -70,7 +71,7 @@ class PinViewModel(
             EpsButtonState(
                 text = digit.toString(),
                 type = EpsButtonType.Secondary,
-                enabled = pin.length < 4,
+                enabled = pin.length < MAX_PIN_LENGTH,
                 onClick = { onUiEvent(PinUiEvent.OnDigitClicked(digit)) },
             )
         }
@@ -125,7 +126,7 @@ class PinViewModel(
 
     private fun submitPin(pin: String) {
         viewModelScope.launch {
-            if (pin.length == 4) {
+            if (pin.length in MIN_PIN_LENGTH..MAX_PIN_LENGTH) {
                 if (mode == PinScreenMode.Change && state.currentPinForChange == null) {
                     updateState {
                         buildState(
@@ -144,18 +145,29 @@ class PinViewModel(
                 }
                 result.onSuccess {
                     replaceRoot(NavigationAction.NavigateToMain)
-                }.onFailure {
+                }.onFailure { error ->
+                    // M6: показываем attemptsLeft / lockedUntil из серверной ошибки
+                    val errorMessage = when (error) {
+                        is AuthError.InvalidPinWithAttempts -> "Неверный PIN. Осталось попыток: ${error.attemptsLeft}"
+                        is AuthError.PinLocked -> "Вход заблокирован до ${error.lockedUntil.substringAfter('T').take(8)}"
+                        else -> error.message ?: getString(Res.string.invalid_pin)
+                    }
                     updateState {
                         buildState(
                             pin = "",
                             currentPinForChange = currentPinForChange,
-                            pinError = it.message,
+                            pinError = errorMessage,
                         )
                     }
-                    showToast(it.message ?: getString(Res.string.invalid_pin), isErrorToast = true)
+                    showToast(errorMessage, isErrorToast = true)
                 }
                 hideLoading()
             }
         }
+    }
+
+    private companion object {
+        const val MIN_PIN_LENGTH = 4
+        const val MAX_PIN_LENGTH = 6
     }
 }

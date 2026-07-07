@@ -1,8 +1,5 @@
 package com.example.kursovikkmp.main.container
 
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.KeyboardType
 import com.example.kursovikkmp.auth.domain.AuthService
 import com.example.kursovikkmp.home.domain.ShopOrder
 import com.example.kursovikkmp.home.domain.ShopOrderStatus
@@ -204,7 +201,7 @@ class MainContainerViewModel(
                 ),
             )
         }
-        val cartTotal = cartItems.sumOf { item -> item.product.price * item.quantity }
+        val cartTotal = cartItems.sumOf { item -> item.totalRub }
         val cartQuantities = cartItems.associate { item -> item.product.id to item.quantity }
         val profile = profileRepository.getProfile()
         val devices = authService.getPinDevices().map { device ->
@@ -426,29 +423,14 @@ class MainContainerViewModel(
             .joinToString("")
             .ifBlank { "SK" }
 
-    private val ShopProduct.imageColor: Color
-        get() = when (category) {
-            "Электроника" -> Color(0xFFE4EDFF)
-            "Дом" -> Color(0xFFE9F7EF)
-            "Спорт" -> Color(0xFFFFF3D8)
-            "Дети" -> Color(0xFFFFE7EF)
-            else -> Color(0xFFF0ECFF)
-        }
-
     private val ShopOrderStatus.title: String
         get() = when (this) {
             ShopOrderStatus.Created -> "Создан"
+            ShopOrderStatus.Paid -> "Оплачен"
+            ShopOrderStatus.Assembling -> "Собирается"
             ShopOrderStatus.Delivering -> "Доставляется"
             ShopOrderStatus.Completed -> "Выполнен"
             ShopOrderStatus.Cancelled -> "Отменен"
-        }
-
-    private val ShopOrderStatus.color: Color
-        get() = when (this) {
-            ShopOrderStatus.Created -> Color(0xFF2F6FED)
-            ShopOrderStatus.Delivering -> Color(0xFF2F6FED)
-            ShopOrderStatus.Completed -> Color(0xFF0F7A3B)
-            ShopOrderStatus.Cancelled -> Color(0xFFC0392B)
         }
 
     private fun String.toPaymentMethod(): ShopPaymentMethod =
@@ -470,9 +452,12 @@ class MainContainerViewModel(
 
         private val paymentMethods = listOf("Карта", "СБП", "При получении")
 
-        private fun formatRub(value: Int): String {
-            val raw = value.toString()
-            return raw.reversed().chunked(3).joinToString(" ").reversed() + " RUB"
+        private fun formatRub(value: Double): String {
+            val rounded = "%.2f".format(value)
+            val intPart = rounded.substringBefore('.')
+            val decPart = rounded.substringAfter('.')
+            val grouped = intPart.reversed().chunked(3).joinToString(" ").reversed()
+            return if (decPart == "00") "$grouped RUB" else "$grouped.$decPart RUB"
         }
     }
 }

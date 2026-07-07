@@ -18,11 +18,15 @@ sealed class AuthError : Throwable() {
     data object InvalidCredentials : AuthError()
     data object InvalidData : AuthError()
     data object InvalidPin : AuthError()
+    // M6: детальные ошибки PIN с сервера
+    data class InvalidPinWithAttempts(val attemptsLeft: Int) : AuthError()
+    data class PinLocked(val lockedUntil: String) : AuthError()
 }
 
 interface AuthService {
     fun hasConfiguredPin(): Boolean
     fun hasSavedSession(): Boolean
+    suspend fun restoreSession(): Boolean
     suspend fun login(email: String, password: String): Result<Unit>
     suspend fun signUp(data: SignUpData): Result<Unit>
     fun shouldCreatePinAfterPasswordLogin(): Boolean

@@ -25,6 +25,10 @@ import kotlinx.serialization.json.Json
 
 internal fun Route.authRoutes(store: ShopStore) {
     route("/auth") {
+        get("/session") {
+            val user = call.requireUser(store)
+            call.respond(store.userDto(user.id))
+        }
         post("/register") {
             val request = call.receive<RegisterRequest>()
             call.respondWithStatus(HttpStatusCode.Created, store.register(request))
@@ -306,11 +310,23 @@ private fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
 private val webhookJson = Json { ignoreUnknownKeys = true }
 
 private val webhookSecret: String? = System.getenv("PAYMENT_WEBHOOK_SECRET")?.takeIf { it.isNotBlank() }
+private val appEnv: String = (System.getenv("APP_ENV") ?: "local").trim().lowercase()
 
 // Callback платёжного шлюза подписывается HMAC-SHA256 от тела запроса.
-// Если секрет не сконфигурирован (локальное демо), проверка пропускается.
+// В non-local окружении секрет обязателен — без него проверка не пропускается.
+// Только в local-режиме допускается пропуск для демонстрации.
 private fun verifyWebhookSignature(call: ApplicationCall, body: String) {
-    val secret = webhookSecret ?: return
+    val secret = webhookSecret
+    if (secret == null) {
+        if (appEnv != "local") {
+            throw ApiException(
+                HttpStatusCode.InternalServerError,
+                "WEBHOOK_NOT_CONFIGURED",
+                "PAYMENT_WEBHOOK_SECRET is required in non-local environment",
+            )
+        }
+        return
+    }
     val provided = call.request.headers["X-Webhook-Signature"]
         ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "Webhook signature is required")
     val expected = hmacSha256Hex(secret, body)

@@ -8,7 +8,12 @@ sealed class RemoteResult<out T> {
         data object SerializationError : Error()
         data object ServerSignError : Error()
         data object TimeoutError : Error()
-        data class ServerError(val code: Int, val message: String) : Error()
+        data class ServerError(
+            val code: Int,
+            val message: String,
+            val errorCode: String? = null,
+            val details: Map<String, String>? = null,
+        ) : Error()
     }
 
     fun isErrorHandled(): Boolean = false

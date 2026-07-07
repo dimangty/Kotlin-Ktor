@@ -4,23 +4,31 @@ import io.ktor.http.HttpStatusCode
 import java.math.BigDecimal
 import java.time.Instant
 import kotlin.math.ceil
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.*
 
+// ShopStore — слой доступа к данным через Exposed (PostgreSQL).
+// Методы выполняются в транзакциях, состояние хранится в БД (Flyway-миграции).
 internal class ShopStore(
-    private val stateStore: BackendStateStore,
+    @Suppress("unused") private val stateStore: BackendStateStore,
 ) {
-    private val lock = Any()
-    private val users = linkedMapOf<String, UserRecord>()
-    private val usersByEmail = linkedMapOf<String, String>()
-    private val sessions = TokenService()
     private val keycloak = KeycloakAuthBackend.fromEnvironment()
     private val localAuthEnabled = authBackendMode() == "local"
-    private val pins = linkedMapOf<String, DevicePinRecord>()
-    private val carts = linkedMapOf<String, MutableMap<String, Int>>()
-    private val addresses = linkedMapOf<String, AddressRecord>()
-    private val orders = linkedMapOf<String, OrderRecord>()
-    private val payments = linkedMapOf<String, PaymentRecord>()
-    private val reviews = linkedMapOf<String, ReviewRecord>()
-    private var nextOrderNumber = 1042
+    private val sessions = TokenService()
+    private var nextOrderNumber: Int = 1042
+
+    private val electronicsId = "11111111-1111-1111-1111-111111111111"
+    private val homeId = "22222222-2222-2222-2222-222222222222"
+    private val sportId = "33333333-3333-3333-3333-333333333333"
+    private val kidsId = "44444444-4444-4444-4444-444444444444"
+    private val audioId = "55555555-5555-5555-5555-555555555555"
 
     private val categories = listOf(
         CategoryDto(electronicsId, "Электроника", null, "/icons/electronics.svg", 10),
@@ -30,110 +38,39 @@ internal class ShopStore(
         CategoryDto(audioId, "Наушники", electronicsId, "/icons/headphones.svg", 10),
     )
 
-    private val products = linkedMapOf(
-        productHeadphonesId to ProductRecord(
-            id = productHeadphonesId,
-            categoryId = audioId,
-            name = "Беспроводные наушники",
-            description = "Шумоподавление, Bluetooth 5.3, USB-C и до 32 часов работы.",
-            price = BigDecimal("4990"),
-            discountPrice = null,
-            stock = 18,
-            rating = 4.7,
-            imageUrls = listOf(productImageUrl("headphones.jpg")),
-            isActive = true,
-            soldLast30Days = 340,
-        ),
-        productBlenderId to ProductRecord(
-            id = productBlenderId,
-            categoryId = homeId,
-            name = "Кухонный блендер",
-            description = "Стеклянная чаша, 6 скоростей и режим колки льда.",
-            price = BigDecimal("6490"),
-            discountPrice = null,
-            stock = 9,
-            rating = 4.6,
-            imageUrls = listOf(productImageUrl("blender.jpg")),
-            isActive = true,
-            soldLast30Days = 280,
-        ),
-        productWatchId to ProductRecord(
-            id = productWatchId,
-            categoryId = sportId,
-            name = "Фитнес-браслет",
-            description = "Пульс, сон, тренировки и защита от воды.",
-            price = BigDecimal("3990"),
-            discountPrice = BigDecimal("3490"),
-            stock = 24,
-            rating = 4.5,
-            imageUrls = listOf(productImageUrl("watch.jpg")),
-            isActive = true,
-            soldLast30Days = 180,
-        ),
-        productBackpackId to ProductRecord(
-            id = productBackpackId,
-            categoryId = kidsId,
-            name = "Детский рюкзак",
-            description = "Легкий рюкзак с эргономичной спинкой.",
-            price = BigDecimal("2490"),
-            discountPrice = null,
-            stock = 31,
-            rating = 4.8,
-            imageUrls = listOf(productImageUrl("backpack.jpg")),
-            isActive = true,
-            soldLast30Days = 155,
-        ),
-        productLampId to ProductRecord(
-            id = productLampId,
-            categoryId = homeId,
-            name = "Настольная лампа",
-            description = "Теплый и холодный свет, диммер и компактное основание.",
-            price = BigDecimal("1990"),
-            discountPrice = null,
-            stock = 45,
-            rating = 4.4,
-            imageUrls = listOf(productImageUrl("lamp.jpg")),
-            isActive = true,
-            soldLast30Days = 121,
-        ),
-    )
-
-    init {
-        stateStore.load()?.let(::restore)
-    }
-
     fun register(request: RegisterRequest): TokenResponse = locked {
         validateEmail(request.email)
         validatePhone(request.phone)
         validatePassword(request.password)
         requireConfiguredAuthBackend()
         val email = request.email.trim().lowercase()
-        if (usersByEmail.containsKey(email)) {
-            throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+        val userId = transaction {
+            val existing = UsersTable.selectAll().where { UsersTable.email eq email }.singleOrNull()
+            if (existing != null) {
+                throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+            }
+            val newUserId = uuid()
+            UsersTable.insert {
+                it[UsersTable.id] = uuidFrom(newUserId)
+                it[UsersTable.email] = email
+                it[UsersTable.passwordHash] = Passwords.hash(request.password)
+                it[UsersTable.fullName] = request.fullName.trim()
+                it[UsersTable.phone] = request.phone.trim()
+                it[UsersTable.avatarUrl] = null
+                it[UsersTable.defaultAddressId] = null
+                it[UsersTable.isAdmin] = isAdminEmail(email)
+                it[UsersTable.createdAt] = now()
+            }
+            newUserId
         }
-        val userId = uuid()
-        val user = UserRecord(
-            id = userId,
-            email = email,
-            passwordHash = Passwords.hash(request.password),
-            fullName = request.fullName.trim(),
-            phone = request.phone.trim(),
-            avatarUrl = null,
-            defaultAddressId = null,
-            createdAt = now(),
-            isAdmin = isAdminEmail(email),
-        )
-        val token = keycloak?.registerAndLogin(request, userId) ?: sessions.issue(userId).toResponse(userId)
-        val storedUser = user.copy(id = token.userId)
-        users[storedUser.id] = storedUser
-        usersByEmail[email] = storedUser.id
-        persist()
-        token
+        keycloak?.registerAndLogin(request, userId) ?: sessions.issue(userId).toResponse(userId)
     }
 
     fun login(request: LoginRequest): TokenResponse = locked {
-        val user = userByEmail(request.email)
-            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+        val user = transaction {
+            val row = UsersTable.selectAll().where { UsersTable.email eq request.email.trim().lowercase() }.singleOrNull()
+            row?.toUserRecord() ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+        }
         keycloak?.let { return@locked it.login(request, user.id) }
         requireConfiguredAuthBackend()
         if (!Passwords.verify(request.password, user.passwordHash)) {
@@ -159,88 +96,142 @@ internal class ShopStore(
 
     fun userByAccessToken(accessToken: String): UserRecord = locked {
         keycloak?.principal(accessToken)?.let { principal ->
-            users[principal.userId]?.let { return@locked it }
-            principal.email
-                ?.trim()
-                ?.lowercase()
-                ?.let(usersByEmail::get)
-                ?.let { existingUserId ->
-                    migrateUserId(existingUserId, principal.userId)
-                    return@locked users.requireUser(principal.userId)
+            transaction {
+                val existing = UsersTable.selectAll().where { UsersTable.id eq uuidFrom(principal.userId) }.singleOrNull()
+                if (existing != null) {
+                    val isAdminFromToken = principal.roles.contains("admin") || isAdminEmail(existing[UsersTable.email])
+                    if (existing[UsersTable.isAdmin] != isAdminFromToken) {
+                        UsersTable.update({ UsersTable.id eq uuidFrom(principal.userId) }) {
+                            it[UsersTable.isAdmin] = isAdminFromToken
+                        }
+                    }
+                    existing.toUserRecord()
+                } else {
+                    val email = principal.email?.trim()?.lowercase()
+                        ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token email is missing")
+                    val isAdmin = principal.roles.contains("admin") || isAdminEmail(email)
+                    val user = UserRecord(
+                        id = principal.userId,
+                        email = email,
+                        passwordHash = "",
+                        fullName = principal.fullName.trim(),
+                        phone = "",
+                        avatarUrl = null,
+                        defaultAddressId = null,
+                        createdAt = now(),
+                        isAdmin = isAdmin,
+                    )
+                    UsersTable.insert {
+                        it[UsersTable.id] = uuidFrom(user.id)
+                        it[UsersTable.email] = user.email
+                        it[UsersTable.passwordHash] = user.passwordHash
+                        it[UsersTable.fullName] = user.fullName
+                        it[UsersTable.phone] = user.phone
+                        it[UsersTable.avatarUrl] = user.avatarUrl
+                        it[UsersTable.defaultAddressId] = null
+                        it[UsersTable.isAdmin] = user.isAdmin
+                        it[UsersTable.createdAt] = user.createdAt
+                    }
+                    user
                 }
-            return@locked restoreUserFromPrincipal(principal)
+            }
+        } ?: run {
+            requireConfiguredAuthBackend()
+            val userId = sessions.userId(accessToken)
+            transaction {
+                UsersTable.selectAll().where { UsersTable.id eq uuidFrom(userId) }.singleOrNull()?.toUserRecord()
+                    ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
+            }
         }
-        requireConfiguredAuthBackend()
-        val userId = sessions.userId(accessToken)
-        users[userId] ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
     }
 
     fun userDto(userId: String): UserDto = locked {
-        users.requireUser(userId).toDto()
+        transaction { requireUser(userId).toDto() }
     }
 
     fun updateProfile(userId: String, request: UpdateProfileRequest): UserDto = locked {
         if (request.email != null) {
             throw ApiException(HttpStatusCode.BadRequest, "EMAIL_CHANGE_NOT_ALLOWED", "Email cannot be changed here")
         }
-        val current = users.requireUser(userId)
-        request.defaultAddressId?.let { addressId ->
-            val address = addresses[addressId]
-                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
-            if (address.userId != userId) {
-                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+        transaction {
+            val current = requireUser(userId)
+            request.defaultAddressId?.let { addressId ->
+                val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
+                    ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+                if (address[AddressesTable.userId].toString() != userId) {
+                    throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+                }
             }
+            UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                it[UsersTable.fullName] = request.fullName.trim()
+                it[UsersTable.phone] = request.phone.trim()
+                it[UsersTable.defaultAddressId] = request.defaultAddressId?.let(::uuidFrom)
+            }
+            requireUser(userId).toDto()
         }
-        val updated = current.copy(
-            fullName = request.fullName.trim(),
-            phone = request.phone.trim(),
-            defaultAddressId = request.defaultAddressId,
-        )
-        users[userId] = updated
-        persist()
-        updated.toDto()
     }
 
     fun updateAvatar(userId: String, avatarUrl: String): UserDto = locked {
-        val user = users.requireUser(userId).copy(avatarUrl = avatarUrl.trim())
-        users[userId] = user
-        persist()
-        user.toDto()
+        transaction {
+            UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                it[UsersTable.avatarUrl] = avatarUrl.trim()
+            }
+            requireUser(userId).toDto()
+        }
     }
 
     fun changePassword(userId: String, request: ChangePasswordRequest) = locked {
         validatePassword(request.newPassword)
-        val user = users.requireUser(userId)
+        val user = transaction { requireUser(userId) }
+        if (keycloak != null) {
+            // В Keycloak-режиме пароль живёт в Keycloak — меняем через Admin REST API.
+            keycloak.login(LoginRequest(user.email, request.oldPassword), user.id)
+            keycloak.changePassword(userId, request.newPassword)
+            return@locked
+        }
+        requireConfiguredAuthBackend()
         if (!Passwords.verify(request.oldPassword, user.passwordHash)) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
         }
-        users[userId] = user.copy(passwordHash = Passwords.hash(request.newPassword))
-        persist()
+        transaction {
+            UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                it[UsersTable.passwordHash] = Passwords.hash(request.newPassword)
+            }
+        }
     }
 
     fun createPin(userId: String, request: PinSetRequest) = locked {
         validatePin(request.pin)
-        val key = pinKey(userId, request.deviceId)
-        if (pins.containsKey(key)) {
-            throw ApiException(HttpStatusCode.Conflict, "PIN_ALREADY_SET", "PIN already set")
+        val deviceId = parseUuid(request.deviceId)
+        transaction {
+            val existing = DevicePinsTable.selectAll().where {
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq deviceId)
+            }.singleOrNull()
+            if (existing != null) {
+                throw ApiException(HttpStatusCode.Conflict, "PIN_ALREADY_SET", "PIN already set")
+            }
+            DevicePinsTable.insert {
+                it[DevicePinsTable.id] = uuidFrom(uuid())
+                it[DevicePinsTable.userId] = uuidFrom(userId)
+                it[DevicePinsTable.deviceId] = deviceId
+                it[DevicePinsTable.deviceName] = request.deviceName
+                it[DevicePinsTable.pinHash] = PinHashes.hash(request.pin)
+                it[DevicePinsTable.failedAttempts] = 0
+                it[DevicePinsTable.lockCount] = 0
+                it[DevicePinsTable.lockedUntil] = null
+                it[DevicePinsTable.createdAt] = now()
+                it[DevicePinsTable.lastUsedAt] = now()
+            }
         }
-        pins[key] = DevicePinRecord(
-            userId = userId,
-            deviceId = request.deviceId,
-            deviceName = request.deviceName,
-            pinHash = PinHashes.hash(request.pin),
-            failedAttempts = 0,
-            lockCount = 0,
-            lockedUntil = null,
-            createdAt = now(),
-            lastUsedAt = now(),
-        )
-        persist()
     }
 
     fun loginByPin(request: PinLoginRequest): TokenResponse = locked {
-        val record = pins.values.firstOrNull { it.deviceId == request.deviceId }
-            ?: throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN is not set")
+        val deviceId = parseUuid(request.deviceId)
+        val record = transaction {
+            val row = DevicePinsTable.selectAll().where { DevicePinsTable.deviceId eq deviceId }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN is not set")
+            row.toPinRecord()
+        }
         record.lockedUntil?.let { lockedUntil ->
             if (Instant.parse(lockedUntil).isAfter(Instant.now())) {
                 throw ApiException(
@@ -257,17 +248,19 @@ internal class ShopStore(
             if (failedAttempts >= 5) {
                 val lockCount = record.lockCount + 1
                 if (lockCount >= 3) {
-                    pins.remove(pinKey(record.userId, record.deviceId))
-                    persist()
+                    transaction {
+                        DevicePinsTable.deleteWhere { DevicePinsTable.id eq uuidFrom(record.id) }
+                    }
                     throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN has been removed")
                 }
                 val lockedUntil = Instant.now().plusSeconds(300).toString()
-                pins[pinKey(record.userId, record.deviceId)] = record.copy(
-                    failedAttempts = 0,
-                    lockCount = lockCount,
-                    lockedUntil = lockedUntil,
-                )
-                persist()
+                transaction {
+                    DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(record.id) }) {
+                        it[DevicePinsTable.failedAttempts] = 0
+                        it[DevicePinsTable.lockCount] = lockCount
+                        it[DevicePinsTable.lockedUntil] = lockedUntil
+                    }
+                }
                 throw ApiException(
                     HttpStatusCode(423, "Locked"),
                     "PIN_LOCKED",
@@ -275,8 +268,11 @@ internal class ShopStore(
                     mapOf("lockedUntil" to lockedUntil),
                 )
             }
-            pins[pinKey(record.userId, record.deviceId)] = record.copy(failedAttempts = failedAttempts)
-            persist()
+            transaction {
+                DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(record.id) }) {
+                    it[DevicePinsTable.failedAttempts] = failedAttempts
+                }
+            }
             throw ApiException(
                 HttpStatusCode.Unauthorized,
                 "INVALID_PIN",
@@ -284,35 +280,59 @@ internal class ShopStore(
                 mapOf("attemptsLeft" to attemptsLeft.toString()),
             )
         }
-        pins[pinKey(record.userId, record.deviceId)] = record.copy(
-            failedAttempts = 0,
-            lockCount = 0,
-            lockedUntil = null,
-            lastUsedAt = now(),
-        )
-        persist()
+        transaction {
+            DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(record.id) }) {
+                it[DevicePinsTable.failedAttempts] = 0
+                it[DevicePinsTable.lockCount] = 0
+                it[DevicePinsTable.lockedUntil] = null
+                it[DevicePinsTable.lastUsedAt] = now()
+            }
+        }
         keycloak?.tokenExchange(record.userId) ?: sessions.issue(record.userId).toResponse(record.userId)
     }
 
     fun changePin(userId: String, request: PinChangeRequest) = locked {
         validatePin(request.newPin)
-        val key = pinKey(userId, request.deviceId)
-        val record = pins[key] ?: throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN is not set")
-        if (!PinHashes.verify(request.currentPin, record.pinHash)) {
-            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "Invalid PIN")
+        val deviceId = parseUuid(request.deviceId)
+        transaction {
+            val row = DevicePinsTable.selectAll().where {
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq deviceId)
+            }.singleOrNull() ?: throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN is not set")
+            if (!PinHashes.verify(request.currentPin, row[DevicePinsTable.pinHash])) {
+                throw ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "Invalid PIN")
+            }
+            DevicePinsTable.update({
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq deviceId)
+            }) {
+                it[DevicePinsTable.pinHash] = PinHashes.hash(request.newPin)
+                it[DevicePinsTable.failedAttempts] = 0
+                it[DevicePinsTable.lockedUntil] = null
+            }
         }
-        pins[key] = record.copy(pinHash = PinHashes.hash(request.newPin), failedAttempts = 0, lockedUntil = null)
-        persist()
     }
 
     fun deletePin(userId: String, deviceId: String) = locked {
-        pins.remove(pinKey(userId, deviceId)) ?: throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN is not set")
-        persist()
+        val devId = parseUuid(deviceId)
+        transaction {
+            val deleted = DevicePinsTable.deleteWhere {
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq devId)
+            }
+            if (deleted == 0) throw ApiException(HttpStatusCode.NotFound, "PIN_NOT_SET", "PIN is not set")
+        }
     }
 
     fun getPinDevices(userId: String): List<DevicePinDto> = locked {
-        pins.values.filter { it.userId == userId }
-            .map { DevicePinDto(it.deviceId, it.deviceName, it.createdAt, it.lastUsedAt, it.lockedUntil) }
+        transaction {
+            DevicePinsTable.selectAll().where { DevicePinsTable.userId eq uuidFrom(userId) }.map { row ->
+                DevicePinDto(
+                    deviceId = row[DevicePinsTable.deviceId].toString(),
+                    deviceName = row[DevicePinsTable.deviceName],
+                    createdAt = row[DevicePinsTable.createdAt],
+                    lastUsedAt = row[DevicePinsTable.lastUsedAt],
+                    lockedUntil = row[DevicePinsTable.lockedUntil],
+                )
+            }
+        }
     }
 
     fun getCategories(parentId: String?): List<CategoryDto> = locked {
@@ -325,23 +345,32 @@ internal class ShopStore(
     }
 
     fun getProduct(id: String): ProductDto = locked {
-        products[id]?.takeIf { it.isActive }?.toDto()
-            ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+        transaction {
+            val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(id) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+            if (!row[ProductsTable.isActive]) {
+                throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+            }
+            row.toProductDto()
+        }
     }
 
     fun listProducts(categoryId: String?, page: Int, size: Int, sort: String?): PageResponse<ProductSummaryDto> = locked {
-        val categoryFilter = categoryId?.let(::categoryWithDescendants)
-        val filtered = products.values
-            .filter { it.isActive }
-            .filter { categoryFilter == null || it.categoryId in categoryFilter }
-        val sorted = when (sort) {
-            "price_asc" -> filtered.sortedBy { it.salePrice() }
-            "price_desc" -> filtered.sortedByDescending { it.salePrice() }
-            "rating" -> filtered.sortedByDescending { it.rating }
-            "new" -> filtered.asReversed()
-            else -> filtered.sortedBy { it.name }
+        transaction {
+            val categoryFilter = categoryId?.let(::categoryWithDescendants)
+            val filtered = ProductsTable.selectAll().where {
+                ProductsTable.isActive eq true
+            }.filter { categoryFilter == null || it[ProductsTable.categoryId].toString() in categoryFilter }
+                .map { it.toProductRecord() }
+            val sorted = when (sort) {
+                "price_asc" -> filtered.sortedBy { it.salePrice() }
+                "price_desc" -> filtered.sortedByDescending { it.salePrice() }
+                "rating" -> filtered.sortedByDescending { it.rating }
+                "new" -> filtered.asReversed()
+                else -> filtered.sortedBy { it.name }
+            }
+            sorted.map { it.toSummaryDto() }.page(page, size)
         }
-        sorted.map { it.toSummaryDto() }.page(page, size)
     }
 
     fun searchProducts(
@@ -353,298 +382,414 @@ internal class ShopStore(
         size: Int,
     ): PageResponse<ProductSummaryDto> = locked {
         val normalized = q.trim().lowercase()
-        products.values
-            .filter { it.isActive }
-            .filter { normalized.isBlank() || it.name.lowercase().contains(normalized) || it.description.lowercase().contains(normalized) }
-            .filter { categoryId == null || it.categoryId in categoryWithDescendants(categoryId) }
-            .filter { priceMin == null || it.salePrice() >= priceMin }
-            .filter { priceMax == null || it.salePrice() <= priceMax }
-            .sortedByDescending { it.rating }
-            .map { it.toSummaryDto() }
-            .page(page, size)
+        transaction {
+            val categoryFilter = categoryId?.let(::categoryWithDescendants)
+            ProductsTable.selectAll().where { ProductsTable.isActive eq true }
+                .toList()
+                .filter { normalized.isBlank() || it[ProductsTable.name].lowercase().contains(normalized) || it[ProductsTable.description].lowercase().contains(normalized) }
+                .filter { categoryFilter == null || it[ProductsTable.categoryId].toString() in categoryFilter }
+                .filter { priceMin == null || it[ProductsTable.price] >= priceMin }
+                .filter { priceMax == null || it[ProductsTable.price] <= priceMax }
+                .sortedByDescending { it[ProductsTable.rating] }
+                .map { it.toProductRecord().toSummaryDto() }
+                .page(page, size)
+        }
     }
 
     fun popularProducts(limit: Int): List<ProductSummaryDto> = locked {
-        products.values
-            .filter { it.isActive }
-            .sortedByDescending { it.soldLast30Days }
-            .take(limit.coerceIn(1, 50))
-            .map { it.toSummaryDto() }
+        transaction {
+            ProductsTable.selectAll().where { ProductsTable.isActive eq true }
+                .sortedByDescending { it[ProductsTable.soldLast30Days] }
+                .take(limit.coerceIn(1, 50))
+                .map { it.toProductRecord().toSummaryDto() }
+        }
     }
 
     fun patchStock(productId: String, delta: Int): ProductDto = locked {
-        val product = products[productId] ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-        val nextStock = product.stock + delta
-        if (nextStock < 0) {
-            throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Stock cannot be negative")
+        transaction {
+            val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+            val nextStock = row[ProductsTable.stock] + delta
+            if (nextStock < 0) {
+                throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Stock cannot be negative")
+            }
+            ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
+                it[ProductsTable.stock] = nextStock
+            }
+            ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.single().toProductDto()
         }
-        val updated = product.copy(stock = nextStock)
-        products[productId] = updated
-        persist()
-        updated.toDto()
     }
 
-    fun getCart(userId: String): CartDto = locked {
-        buildCart(userId)
-    }
+    fun getCart(userId: String): CartDto = locked { buildCart(userId) }
 
     fun addCartItem(userId: String, request: AddCartItemRequest): CartDto = locked {
         if (request.quantity <= 0) {
             throw ApiException(HttpStatusCode.BadRequest, "INVALID_QUANTITY", "Quantity must be positive")
         }
         val product = activeProduct(request.productId)
-        val cart = carts.getOrPut(userId) { linkedMapOf() }
-        val nextQuantity = (cart[request.productId] ?: 0) + request.quantity
-        if (nextQuantity > product.stock) {
-            throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
+        transaction {
+            val existing = CartItemsTable.selectAll().where {
+                (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
+            }.singleOrNull()
+            val nextQuantity = (existing?.get(CartItemsTable.quantity) ?: 0) + request.quantity
+            if (nextQuantity > product.stock) {
+                throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
+            }
+            if (existing != null) {
+                CartItemsTable.update({
+                    (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
+                }) {
+                    it[CartItemsTable.quantity] = nextQuantity
+                }
+            } else {
+                CartItemsTable.insert {
+                    it[CartItemsTable.userId] = uuidFrom(userId)
+                    it[CartItemsTable.productId] = uuidFrom(request.productId)
+                    it[CartItemsTable.quantity] = nextQuantity
+                }
+            }
         }
-        cart[request.productId] = nextQuantity
-        persist()
         buildCart(userId)
     }
 
     fun updateCartItem(userId: String, productId: String, request: UpdateCartItemRequest): CartDto = locked {
         val product = activeProduct(productId)
-        val cart = carts.getOrPut(userId) { linkedMapOf() }
-        if (request.quantity <= 0) {
-            cart.remove(productId)
-        } else {
-            if (request.quantity > product.stock) {
-                throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
+        transaction {
+            if (request.quantity <= 0) {
+                CartItemsTable.deleteWhere {
+                    (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
+                }
+            } else {
+                if (request.quantity > product.stock) {
+                    throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
+                }
+                val existing = CartItemsTable.selectAll().where {
+                    (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
+                }.singleOrNull()
+                if (existing != null) {
+                    CartItemsTable.update({
+                        (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
+                    }) {
+                        it[CartItemsTable.quantity] = request.quantity
+                    }
+                } else {
+                    CartItemsTable.insert {
+                        it[CartItemsTable.userId] = uuidFrom(userId)
+                        it[CartItemsTable.productId] = uuidFrom(productId)
+                        it[CartItemsTable.quantity] = request.quantity
+                    }
+                }
             }
-            cart[productId] = request.quantity
         }
-        persist()
         buildCart(userId)
     }
 
     fun removeCartItem(userId: String, productId: String): CartDto = locked {
-        carts.getOrPut(userId) { linkedMapOf() }.remove(productId)
-        persist()
+        transaction {
+            CartItemsTable.deleteWhere {
+                (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
+            }
+        }
         buildCart(userId)
     }
 
     fun clearCart(userId: String) = locked {
-        carts.remove(userId)
-        persist()
+        transaction {
+            CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
+        }
     }
 
     fun createOrder(userId: String, request: CreateOrderRequest): OrderDto = locked {
-        val cart = carts[userId].orEmpty()
-        if (cart.isEmpty()) {
-            throw ApiException(HttpStatusCode.BadRequest, "CART_IS_EMPTY", "Cart is empty")
-        }
-        val address = addresses[request.deliveryAddressId]
-            ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
-        if (address.userId != userId) {
-            throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
-        }
+        transaction {
+            val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.toList()
+            if (cartItems.isEmpty()) {
+                throw ApiException(HttpStatusCode.BadRequest, "CART_IS_EMPTY", "Cart is empty")
+            }
+            val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(request.deliveryAddressId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+            if (address[AddressesTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+            }
 
-        val orderItems = cart.map { (productId, quantity) ->
-            val product = activeProduct(productId)
-            OrderItemDto(product.id, product.name, quantity, product.salePrice())
-        }
-        val outOfStock = orderItems.filter { item -> item.quantity > products.getValue(item.productId).stock }
-        if (outOfStock.isNotEmpty()) {
-            throw ApiException(
-                HttpStatusCode.Conflict,
-                "OUT_OF_STOCK",
-                "Some items are out of stock: ${outOfStock.joinToString { it.productName }}",
-                mapOf("items" to outOfStock.joinToString(",") { it.productId }),
-            )
-        }
-        orderItems.forEach { item ->
-            val product = products.getValue(item.productId)
-            products[item.productId] = product.copy(stock = product.stock - item.quantity)
-        }
+            val orderItems = cartItems.map { row ->
+                val productId = row[CartItemsTable.productId].toString()
+                val product = activeProduct(productId)
+                OrderItemDto(productId, product.name, row[CartItemsTable.quantity], product.salePrice())
+            }
+            val outOfStock = orderItems.filter { item ->
+                val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(item.productId) }.single()
+                row[ProductsTable.stock] < item.quantity
+            }
+            if (outOfStock.isNotEmpty()) {
+                throw ApiException(
+                    HttpStatusCode.Conflict,
+                    "OUT_OF_STOCK",
+                    "Some items are out of stock: ${outOfStock.joinToString { it.productName }}",
+                    mapOf("items" to outOfStock.joinToString(",") { it.productId }),
+                )
+            }
+            orderItems.forEach { item ->
+                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(item.productId) }.single()
+                val newStock = productRow[ProductsTable.stock] - item.quantity
+                ProductsTable.update({ ProductsTable.id eq uuidFrom(item.productId) }) {
+                    it[ProductsTable.stock] = newStock
+                }
+            }
 
-        val orderId = uuid()
-        val paymentId = uuid()
-        val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
-        val order = OrderRecord(
-            id = orderId,
-            number = nextOrderNumber++,
-            userId = userId,
-            status = OrderStatus.CREATED,
-            items = orderItems,
-            totalAmount = total,
-            deliveryAddressId = address.id,
-            paymentId = paymentId,
-            createdAt = now(),
-            comment = request.comment,
-        )
-        val payment = PaymentRecord(
-            id = paymentId,
-            orderId = orderId,
-            userId = userId,
-            method = request.paymentMethod,
-            status = PaymentStatus.PENDING,
-            amount = total,
-            transactionId = null,
-        )
-        orders[orderId] = order
-        payments[paymentId] = payment
-        carts.remove(userId)
-        persist()
-        order.toDto()
+            val orderId = uuid()
+            val paymentId = uuid()
+            val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
+            val orderNumber = nextOrderNumber++
+            OrdersTable.insert {
+                it[OrdersTable.id] = uuidFrom(orderId)
+                it[OrdersTable.number] = orderNumber
+                it[OrdersTable.userId] = uuidFrom(userId)
+                it[OrdersTable.status] = OrderStatus.CREATED.name
+                it[OrdersTable.totalAmount] = total
+                it[OrdersTable.deliveryAddressId] = uuidFrom(request.deliveryAddressId)
+                it[OrdersTable.paymentId] = uuidFrom(paymentId)
+                it[OrdersTable.createdAt] = now()
+                it[OrdersTable.comment] = request.comment
+            }
+            orderItems.forEach { item ->
+                OrderItemsTable.insert {
+                    it[OrderItemsTable.orderId] = uuidFrom(orderId)
+                    it[OrderItemsTable.productId] = uuidFrom(item.productId)
+                    it[OrderItemsTable.productName] = item.productName
+                    it[OrderItemsTable.quantity] = item.quantity
+                    it[OrderItemsTable.priceSnapshot] = item.priceSnapshot
+                }
+            }
+            PaymentsTable.insert {
+                it[PaymentsTable.id] = uuidFrom(paymentId)
+                it[PaymentsTable.orderId] = uuidFrom(orderId)
+                it[PaymentsTable.userId] = uuidFrom(userId)
+                it[PaymentsTable.method] = request.paymentMethod.name
+                it[PaymentsTable.status] = PaymentStatus.PENDING.name
+                it[PaymentsTable.amount] = total
+                it[PaymentsTable.transactionId] = null
+            }
+            CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
+            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+        }
     }
 
     fun listOrders(userId: String, page: Int, size: Int, status: String?): PageResponse<OrderDto> = locked {
-        val statusFilter = status?.let { runCatching { OrderStatus.valueOf(it) }.getOrNull() }
-        orders.values
-            .filter { it.userId == userId }
-            .filter { statusFilter == null || it.status == statusFilter }
-            .sortedByDescending { it.createdAt }
-            .map { it.toDto() }
-            .page(page, size)
+        transaction {
+            val statusFilter = status?.let { runCatching { OrderStatus.valueOf(it) }.getOrNull() }
+            OrdersTable.selectAll().where { OrdersTable.userId eq uuidFrom(userId) }
+                .filter { statusFilter == null || it[OrdersTable.status] == statusFilter?.name }
+                .sortedByDescending { it[OrdersTable.createdAt] }
+                .map { it.toOrderDto() }
+                .page(page, size)
+        }
     }
 
     fun getOrder(userId: String, orderId: String): OrderDto = locked {
-        val order = orders[orderId] ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
-        if (order.userId != userId) {
-            throw ApiException(HttpStatusCode.Forbidden, "ORDER_FORBIDDEN", "Order belongs to another user")
+        transaction {
+            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
+            if (row[OrdersTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ORDER_FORBIDDEN", "Order belongs to another user")
+            }
+            row.toOrderDto()
         }
-        order.toDto()
     }
 
     fun cancelOrder(userId: String, orderId: String): OrderDto = locked {
-        val order = orders[orderId] ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
-        if (order.userId != userId) {
-            throw ApiException(HttpStatusCode.Forbidden, "ORDER_FORBIDDEN", "Order belongs to another user")
-        }
-        if (order.status != OrderStatus.CREATED && order.status != OrderStatus.PAID) {
-            throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
-        }
-        order.items.forEach { item ->
-            val product = products.getValue(item.productId)
-            products[item.productId] = product.copy(stock = product.stock + item.quantity)
-        }
-        val updated = order.copy(status = OrderStatus.CANCELLED)
-        orders[order.id] = updated
-        order.paymentId?.let { paymentId ->
-            payments[paymentId]?.let { payment ->
-                payments[paymentId] = payment.copy(status = PaymentStatus.REFUNDED)
+        transaction {
+            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
+            if (row[OrdersTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ORDER_FORBIDDEN", "Order belongs to another user")
             }
+            val currentStatus = OrderStatus.valueOf(row[OrdersTable.status])
+            if (currentStatus != OrderStatus.CREATED && currentStatus != OrderStatus.PAID) {
+                throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
+            }
+            // Возврат товара на склад
+            OrderItemsTable.selectAll().where { OrderItemsTable.orderId eq uuidFrom(orderId) }.forEach { itemRow ->
+                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq itemRow[OrderItemsTable.productId] }.single()
+                val restoredStock = productRow[ProductsTable.stock] + itemRow[OrderItemsTable.quantity]
+                ProductsTable.update({ ProductsTable.id eq itemRow[OrderItemsTable.productId] }) {
+                    it[ProductsTable.stock] = restoredStock
+                }
+            }
+            OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
+                it[OrdersTable.status] = OrderStatus.CANCELLED.name
+            }
+            // Платёж: только CAPTURED → REFUNDED, PENDING → CANCELLED (не REFUNDED)
+            row[OrdersTable.paymentId]?.let { paymentId ->
+                val paymentRow = PaymentsTable.selectAll().where { PaymentsTable.id eq paymentId }.singleOrNull()
+                if (paymentRow != null) {
+                    val paymentStatus = PaymentStatus.valueOf(paymentRow[PaymentsTable.status])
+                    val nextPaymentStatus = if (paymentStatus == PaymentStatus.CAPTURED || paymentStatus == PaymentStatus.AUTHORIZED) {
+                        PaymentStatus.REFUNDED
+                    } else {
+                        PaymentStatus.FAILED
+                    }
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = nextPaymentStatus.name
+                    }
+                }
+            }
+            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
         }
-        persist()
-        updated.toDto()
     }
 
     fun getAddresses(userId: String): List<AddressDto> = locked {
-        addresses.values.filter { it.userId == userId }.map { it.toDto() }
+        transaction {
+            AddressesTable.selectAll().where { AddressesTable.userId eq uuidFrom(userId) }
+                .map { it.toAddressDto() }
+        }
     }
 
     fun createAddress(userId: String, request: UpsertAddressRequest): AddressDto = locked {
-        val address = AddressRecord(
-            id = uuid(),
-            userId = userId,
-            city = request.city.trim(),
-            street = request.street.trim(),
-            house = request.house.trim(),
-            apartment = request.apartment.trim(),
-            comment = request.comment?.trim(),
-        )
-        addresses[address.id] = address
-        val user = users.requireUser(userId)
-        if (user.defaultAddressId == null) {
-            users[userId] = user.copy(defaultAddressId = address.id)
+        transaction {
+            val addressId = uuid()
+            AddressesTable.insert {
+                it[AddressesTable.id] = uuidFrom(addressId)
+                it[AddressesTable.userId] = uuidFrom(userId)
+                it[AddressesTable.city] = request.city.trim()
+                it[AddressesTable.street] = request.street.trim()
+                it[AddressesTable.house] = request.house.trim()
+                it[AddressesTable.apartment] = request.apartment.trim()
+                it[AddressesTable.comment] = request.comment?.trim()
+            }
+            // Первый адрес становится адресом по умолчанию
+            val user = requireUser(userId)
+            if (user.defaultAddressId == null) {
+                UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                    it[UsersTable.defaultAddressId] = uuidFrom(addressId)
+                }
+            }
+            AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.single().toAddressDto()
         }
-        persist()
-        address.toDto()
     }
 
     fun updateAddress(userId: String, addressId: String, request: UpsertAddressRequest): AddressDto = locked {
-        val current = addresses[addressId] ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
-        if (current.userId != userId) {
-            throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+        transaction {
+            val row = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+            if (row[AddressesTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+            }
+            AddressesTable.update({ AddressesTable.id eq uuidFrom(addressId) }) {
+                it[AddressesTable.city] = request.city.trim()
+                it[AddressesTable.street] = request.street.trim()
+                it[AddressesTable.house] = request.house.trim()
+                it[AddressesTable.apartment] = request.apartment.trim()
+                it[AddressesTable.comment] = request.comment?.trim()
+            }
+            AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.single().toAddressDto()
         }
-        val updated = current.copy(
-            city = request.city.trim(),
-            street = request.street.trim(),
-            house = request.house.trim(),
-            apartment = request.apartment.trim(),
-            comment = request.comment?.trim(),
-        )
-        addresses[addressId] = updated
-        persist()
-        updated.toDto()
     }
 
     fun deleteAddress(userId: String, addressId: String) = locked {
-        val address = addresses[addressId] ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
-        if (address.userId != userId) {
-            throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+        transaction {
+            val row = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+            if (row[AddressesTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+            }
+            val isInActiveOrder = OrdersTable.selectAll().where {
+                (OrdersTable.deliveryAddressId eq uuidFrom(addressId)) and
+                    (OrdersTable.status neq OrderStatus.CANCELLED.name) and
+                    (OrdersTable.status neq OrderStatus.COMPLETED.name)
+            }.any()
+            if (isInActiveOrder) {
+                throw ApiException(HttpStatusCode.Conflict, "ADDRESS_IN_USE", "Address is used by active order")
+            }
+            AddressesTable.deleteWhere { AddressesTable.id eq uuidFrom(addressId) }
+            val user = requireUser(userId)
+            if (user.defaultAddressId == addressId) {
+                UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                    it[UsersTable.defaultAddressId] = null
+                }
+            }
         }
-        val isInActiveOrder = orders.values.any {
-            it.deliveryAddressId == addressId && it.status != OrderStatus.CANCELLED && it.status != OrderStatus.COMPLETED
-        }
-        if (isInActiveOrder) {
-            throw ApiException(HttpStatusCode.Conflict, "ADDRESS_IN_USE", "Address is used by active order")
-        }
-        addresses.remove(addressId)
-        val user = users.requireUser(userId)
-        if (user.defaultAddressId == addressId) {
-            users[userId] = user.copy(defaultAddressId = null)
-        }
-        persist()
     }
 
     fun getPayment(userId: String, paymentId: String): PaymentDto = locked {
-        val payment = payments[paymentId] ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
-        if (payment.userId != userId) {
-            throw ApiException(HttpStatusCode.Forbidden, "PAYMENT_FORBIDDEN", "Payment belongs to another user")
+        transaction {
+            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
+            if (row[PaymentsTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "PAYMENT_FORBIDDEN", "Payment belongs to another user")
+            }
+            row.toPaymentDto()
         }
-        payment.toDto()
     }
 
     fun confirmPayment(userId: String, paymentId: String): PaymentConfirmResponse = locked {
-        val payment = payments[paymentId] ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
-        if (payment.userId != userId) {
-            throw ApiException(HttpStatusCode.Forbidden, "PAYMENT_FORBIDDEN", "Payment belongs to another user")
+        transaction {
+            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
+            if (row[PaymentsTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "PAYMENT_FORBIDDEN", "Payment belongs to another user")
+            }
+            val method = PaymentMethod.valueOf(row[PaymentsTable.method])
+            val transactionId = if (method == PaymentMethod.ON_DELIVERY) "cash-${uuid()}" else "pay-${uuid()}"
+            PaymentsTable.update({ PaymentsTable.id eq uuidFrom(paymentId) }) {
+                it[PaymentsTable.status] = PaymentStatus.AUTHORIZED.name
+                it[PaymentsTable.transactionId] = transactionId
+            }
+            PaymentConfirmResponse(
+                paymentId = paymentId,
+                status = PaymentStatus.AUTHORIZED,
+                paymentUrl = if (method == PaymentMethod.ON_DELIVERY) null else "https://payments.local/checkout/$paymentId",
+            )
         }
-        val updated = if (payment.method == PaymentMethod.ON_DELIVERY) {
-            payment.copy(status = PaymentStatus.AUTHORIZED, transactionId = "cash-${uuid()}")
-        } else {
-            payment.copy(status = PaymentStatus.AUTHORIZED, transactionId = "pay-${uuid()}")
-        }
-        payments[paymentId] = updated
-        // Заказ переводится в PAID только после подтверждённого списания (webhook CAPTURED),
-        // здесь оплата лишь инициируется.
-        persist()
-        PaymentConfirmResponse(
-            paymentId = paymentId,
-            status = updated.status,
-            paymentUrl = if (payment.method == PaymentMethod.ON_DELIVERY) null else "https://payments.local/checkout/$paymentId",
-        )
     }
 
     fun paymentWebhook(request: PaymentWebhookRequest) = locked {
-        val payment = payments[request.paymentId] ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
-        val nextStatus = when (request.status) {
-            PaymentWebhookStatus.CAPTURED -> PaymentStatus.CAPTURED
-            PaymentWebhookStatus.FAILED -> PaymentStatus.FAILED
+        transaction {
+            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(request.paymentId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
+            val nextStatus = when (request.status) {
+                PaymentWebhookStatus.CAPTURED -> PaymentStatus.CAPTURED
+                PaymentWebhookStatus.FAILED -> PaymentStatus.FAILED
+            }
+            PaymentsTable.update({ PaymentsTable.id eq uuidFrom(request.paymentId) }) {
+                it[PaymentsTable.status] = nextStatus.name
+                request.transactionId?.let { txId -> it[PaymentsTable.transactionId] = txId }
+            }
+            if (nextStatus == PaymentStatus.CAPTURED) {
+                OrdersTable.update({ OrdersTable.id eq row[PaymentsTable.orderId] }) {
+                    it[OrdersTable.status] = OrderStatus.PAID.name
+                }
+            }
         }
-        payments[payment.id] = payment.copy(status = nextStatus, transactionId = request.transactionId ?: payment.transactionId)
-        val order = orders.getValue(payment.orderId)
-        orders[order.id] = order.copy(status = if (nextStatus == PaymentStatus.CAPTURED) OrderStatus.PAID else order.status)
-        persist()
     }
 
     fun refundPayment(paymentId: String): PaymentDto = locked {
-        val payment = payments[paymentId] ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
-        val updated = payment.copy(status = PaymentStatus.REFUNDED)
-        payments[paymentId] = updated
-        persist()
-        updated.toDto()
+        transaction {
+            PaymentsTable.update({ PaymentsTable.id eq uuidFrom(paymentId) }) {
+                it[PaymentsTable.status] = PaymentStatus.REFUNDED.name
+            }
+            PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.single().toPaymentDto()
+        }
     }
 
     fun getReviews(productId: String, page: Int, size: Int): PageResponse<ReviewDto> = locked {
-        activeProduct(productId)
-        reviews.values
-            .filter { it.productId == productId }
-            .sortedByDescending { it.createdAt }
-            .map { it.toDto(users[it.userId]?.fullName ?: "User") }
-            .page(page, size)
+        transaction {
+            activeProduct(productId)
+            ReviewsTable.selectAll().where { ReviewsTable.productId eq uuidFrom(productId) }
+                .sortedByDescending { it[ReviewsTable.createdAt] }
+                .map { row ->
+                    val userRow = UsersTable.selectAll().where { UsersTable.id eq row[ReviewsTable.userId] }.single()
+                    ReviewDto(
+                        id = row[ReviewsTable.id].toString(),
+                        userId = row[ReviewsTable.userId].toString(),
+                        authorName = userRow[UsersTable.fullName],
+                        productId = productId,
+                        rating = row[ReviewsTable.rating],
+                        text = row[ReviewsTable.text],
+                        createdAt = row[ReviewsTable.createdAt],
+                    )
+                }
+                .page(page, size)
+        }
     }
 
     fun createReview(userId: String, productId: String, request: CreateReviewRequest): ReviewDto = locked {
@@ -652,39 +797,60 @@ internal class ShopStore(
         if (request.rating !in 1..5 || request.text.length > 2000) {
             throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Invalid review")
         }
-        if (reviews.values.any { it.userId == userId && it.productId == productId }) {
-            throw ApiException(HttpStatusCode.Conflict, "REVIEW_EXISTS", "Review already exists")
+        transaction {
+            val existing = ReviewsTable.selectAll().where {
+                (ReviewsTable.userId eq uuidFrom(userId)) and (ReviewsTable.productId eq uuidFrom(productId))
+            }.singleOrNull()
+            if (existing != null) {
+                throw ApiException(HttpStatusCode.Conflict, "REVIEW_EXISTS", "Review already exists")
+            }
+            val hasCompletedOrder = OrdersTable.selectAll().where {
+                (OrdersTable.userId eq uuidFrom(userId)) and (OrdersTable.status eq OrderStatus.COMPLETED.name)
+            }.any { orderRow ->
+                OrderItemsTable.selectAll().where {
+                    (OrderItemsTable.orderId eq orderRow[OrdersTable.id]) and (OrderItemsTable.productId eq uuidFrom(productId))
+                }.any()
+            }
+            if (!hasCompletedOrder) {
+                throw ApiException(HttpStatusCode.Forbidden, "PURCHASE_REQUIRED", "Completed purchase is required")
+            }
+            val reviewId = uuid()
+            ReviewsTable.insert {
+                it[ReviewsTable.id] = uuidFrom(reviewId)
+                it[ReviewsTable.userId] = uuidFrom(userId)
+                it[ReviewsTable.productId] = uuidFrom(productId)
+                it[ReviewsTable.rating] = request.rating
+                it[ReviewsTable.text] = request.text.trim()
+                it[ReviewsTable.createdAt] = now()
+            }
+            recalculateRating(productId)
+            val user = requireUser(userId)
+            ReviewDto(reviewId, userId, user.fullName, productId, request.rating, request.text.trim(), now())
         }
-        val hasCompletedOrder = orders.values.any { order ->
-            order.userId == userId && order.status == OrderStatus.COMPLETED && order.items.any { it.productId == productId }
-        }
-        if (!hasCompletedOrder) {
-            throw ApiException(HttpStatusCode.Forbidden, "PURCHASE_REQUIRED", "Completed purchase is required")
-        }
-        val review = ReviewRecord(uuid(), userId, productId, request.rating, request.text.trim(), now())
-        reviews[review.id] = review
-        recalculateRating(productId)
-        persist()
-        review.toDto(users.requireUser(userId).fullName)
     }
 
     fun deleteReview(user: UserRecord, reviewId: String) = locked {
-        val review = reviews[reviewId] ?: throw ApiException(HttpStatusCode.NotFound, "REVIEW_NOT_FOUND", "Review not found")
-        if (review.userId != user.id && !user.isAdmin) {
-            throw ApiException(HttpStatusCode.Forbidden, "REVIEW_FORBIDDEN", "Review belongs to another user")
+        transaction {
+            val row = ReviewsTable.selectAll().where { ReviewsTable.id eq uuidFrom(reviewId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "REVIEW_NOT_FOUND", "Review not found")
+            if (row[ReviewsTable.userId].toString() != user.id && !user.isAdmin) {
+                throw ApiException(HttpStatusCode.Forbidden, "REVIEW_FORBIDDEN", "Review belongs to another user")
+            }
+            val productId = row[ReviewsTable.productId].toString()
+            ReviewsTable.deleteWhere { ReviewsTable.id eq uuidFrom(reviewId) }
+            recalculateRating(productId)
         }
-        reviews.remove(reviewId)
-        recalculateRating(review.productId)
-        persist()
     }
 
     private fun activeProduct(productId: String): ProductRecord {
-        val product = products[productId]
-            ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-        if (!product.isActive) {
-            throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
+        return transaction {
+            val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+            if (!row[ProductsTable.isActive]) {
+                throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
+            }
+            row.toProductRecord()
         }
-        return product
     }
 
     private fun categoryWithDescendants(categoryId: String): Set<String> {
@@ -701,121 +867,29 @@ internal class ShopStore(
     }
 
     private fun buildCart(userId: String): CartDto {
-        val items = carts[userId].orEmpty().map { (productId, quantity) ->
-            val product = activeProduct(productId)
-            CartItemDto(productId, product.name, quantity, product.salePrice(), product.imageUrls.firstOrNull())
+        return transaction {
+            val items = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.map { row ->
+                val productId = row[CartItemsTable.productId].toString()
+                val product = activeProduct(productId)
+                CartItemDto(productId, product.name, row[CartItemsTable.quantity], product.salePrice(), product.imageUrls.firstOrNull())
+            }
+            val total = items.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
+            CartDto(id = userId, userId = userId, items = items, totalAmount = total, updatedAt = now())
         }
-        val total = items.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
-        return CartDto(id = userId, userId = userId, items = items, totalAmount = total, updatedAt = now())
     }
 
     private fun recalculateRating(productId: String) {
-        val product = products[productId] ?: return
-        val productReviews = reviews.values.filter { it.productId == productId }
-        val rating = if (productReviews.isEmpty()) 0.0 else productReviews.map { it.rating }.average()
-        products[productId] = product.copy(rating = rating)
-    }
-
-    private fun restore(snapshot: ShopStoreSnapshot) {
-        users.clear()
-        users.putAll(snapshot.users)
-        usersByEmail.clear()
-        usersByEmail.putAll(snapshot.usersByEmail)
-        pins.clear()
-        pins.putAll(snapshot.pins)
-        carts.clear()
-        snapshot.carts.forEach { (userId, cart) -> carts[userId] = cart.toMutableMap() }
-        addresses.clear()
-        addresses.putAll(snapshot.addresses)
-        orders.clear()
-        orders.putAll(snapshot.orders)
-        payments.clear()
-        payments.putAll(snapshot.payments)
-        reviews.clear()
-        reviews.putAll(snapshot.reviews)
-        products.clear()
-        products.putAll(snapshot.products.mapValues { (_, product) -> product.withNormalizedImageUrls() })
-        nextOrderNumber = snapshot.nextOrderNumber
-    }
-
-    private fun persist() {
-        stateStore.save(
-            ShopStoreSnapshot(
-                users = users,
-                usersByEmail = usersByEmail,
-                pins = pins,
-                carts = carts.mapValues { it.value.toMap() },
-                addresses = addresses,
-                orders = orders,
-                payments = payments,
-                reviews = reviews,
-                products = products,
-                nextOrderNumber = nextOrderNumber,
-            ),
-        )
-    }
-
-    private fun userByEmail(email: String): UserRecord? =
-        usersByEmail[email.trim().lowercase()]?.let { users[it] }
-
-    private fun migrateUserId(fromUserId: String, toUserId: String) {
-        if (fromUserId == toUserId) return
-        val user = users.remove(fromUserId)
-            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Unknown token subject")
-        users[toUserId]?.let {
-            throw ApiException(HttpStatusCode.Conflict, "USER_ID_CONFLICT", "User id already exists")
+        val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull() ?: return
+        val reviews = ReviewsTable.selectAll().where { ReviewsTable.productId eq uuidFrom(productId) }.toList()
+        val rating = if (reviews.isEmpty()) 0.0 else reviews.map { it[ReviewsTable.rating] }.average()
+        ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
+            it[ProductsTable.rating] = rating
         }
-        users[toUserId] = user.copy(id = toUserId)
-        usersByEmail[user.email] = toUserId
-
-        carts.remove(fromUserId)?.let { carts[toUserId] = it }
-
-        pins.entries
-            .filter { it.value.userId == fromUserId }
-            .map { it.key to it.value }
-            .forEach { (key, pin) ->
-                pins.remove(key)
-                pins[pinKey(toUserId, pin.deviceId)] = pin.copy(userId = toUserId)
-            }
-
-        addresses.entries
-            .filter { it.value.userId == fromUserId }
-            .forEach { (id, address) -> addresses[id] = address.copy(userId = toUserId) }
-
-        orders.entries
-            .filter { it.value.userId == fromUserId }
-            .forEach { (id, order) -> orders[id] = order.copy(userId = toUserId) }
-
-        payments.entries
-            .filter { it.value.userId == fromUserId }
-            .forEach { (id, payment) -> payments[id] = payment.copy(userId = toUserId) }
-
-        reviews.entries
-            .filter { it.value.userId == fromUserId }
-            .forEach { (id, review) -> reviews[id] = review.copy(userId = toUserId) }
-
-        persist()
     }
 
-    private fun restoreUserFromPrincipal(principal: AuthenticatedPrincipal): UserRecord {
-        val email = principal.email?.trim()?.lowercase()
-            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token email is missing")
-        val user = UserRecord(
-            id = principal.userId,
-            email = email,
-            passwordHash = "",
-            fullName = principal.fullName.trim(),
-            phone = "",
-            avatarUrl = null,
-            defaultAddressId = null,
-            createdAt = now(),
-            isAdmin = isAdminEmail(email),
-        )
-        users[user.id] = user
-        usersByEmail[email] = user.id
-        persist()
-        return user
-    }
+    private fun requireUser(userId: String): UserRecord =
+        UsersTable.selectAll().where { UsersTable.id eq uuidFrom(userId) }.singleOrNull()?.toUserRecord()
+            ?: throw ApiException(HttpStatusCode.NotFound, "USER_NOT_FOUND", "User not found")
 
     private fun requireConfiguredAuthBackend() {
         if (keycloak == null && !localAuthEnabled) {
@@ -827,28 +901,108 @@ internal class ShopStore(
         }
     }
 
-    private fun <T> locked(block: () -> T): T = synchronized(lock) { block() }
-
-    companion object {
-        private const val electronicsId = "11111111-1111-1111-1111-111111111111"
-        private const val homeId = "22222222-2222-2222-2222-222222222222"
-        private const val sportId = "33333333-3333-3333-3333-333333333333"
-        private const val kidsId = "44444444-4444-4444-4444-444444444444"
-        private const val audioId = "55555555-5555-5555-5555-555555555555"
-        private const val productHeadphonesId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
-        private const val productBlenderId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"
-        private const val productWatchId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"
-        private const val productBackpackId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4"
-        private const val productLampId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa5"
-    }
+    private fun <T> locked(block: () -> T): T = synchronized(this) { block() }
 }
 
-private fun MutableMap<String, UserRecord>.requireUser(userId: String): UserRecord =
-    this[userId] ?: throw ApiException(HttpStatusCode.NotFound, "USER_NOT_FOUND", "User not found")
+// Extension functions to convert ResultRow to records/DTOs
 
-// Список email администраторов задаётся конфигурацией (env ADMIN_EMAILS или system property
-// shopkmp.admin.emails), а не порядком регистрации — иначе первый зарегистрированный
-// пользователь молча получал бы права администратора.
+private fun org.jetbrains.exposed.sql.ResultRow.toUserRecord(): UserRecord = UserRecord(
+    id = this[UsersTable.id].toString(),
+    email = this[UsersTable.email],
+    passwordHash = this[UsersTable.passwordHash],
+    fullName = this[UsersTable.fullName],
+    phone = this[UsersTable.phone],
+    avatarUrl = this[UsersTable.avatarUrl],
+    defaultAddressId = this[UsersTable.defaultAddressId]?.toString(),
+    createdAt = this[UsersTable.createdAt],
+    isAdmin = this[UsersTable.isAdmin],
+)
+
+private fun org.jetbrains.exposed.sql.ResultRow.toProductRecord(): ProductRecord {
+    val productId = this[ProductsTable.id]
+    return ProductRecord(
+        id = productId.toString(),
+        categoryId = this[ProductsTable.categoryId].toString(),
+        name = this[ProductsTable.name],
+        description = this[ProductsTable.description],
+        price = this[ProductsTable.price],
+        discountPrice = this[ProductsTable.discountPrice],
+        stock = this[ProductsTable.stock],
+        rating = this[ProductsTable.rating],
+        imageUrls = ProductImagesTable.selectAll().where { ProductImagesTable.productId eq productId }
+            .sortedBy { it[ProductImagesTable.sortOrder] }
+            .map { row -> productImageUrl(row[ProductImagesTable.url]) },
+        isActive = this[ProductsTable.isActive],
+        soldLast30Days = this[ProductsTable.soldLast30Days],
+    )
+}
+
+private fun org.jetbrains.exposed.sql.ResultRow.toProductDto(): ProductDto = toProductRecord().toDto()
+
+private fun org.jetbrains.exposed.sql.ResultRow.toPinRecord(): DevicePinRecord = DevicePinRecord(
+    id = this[DevicePinsTable.id].toString(),
+    userId = this[DevicePinsTable.userId].toString(),
+    deviceId = this[DevicePinsTable.deviceId].toString(),
+    deviceName = this[DevicePinsTable.deviceName],
+    pinHash = this[DevicePinsTable.pinHash],
+    failedAttempts = this[DevicePinsTable.failedAttempts],
+    lockCount = this[DevicePinsTable.lockCount],
+    lockedUntil = this[DevicePinsTable.lockedUntil],
+    createdAt = this[DevicePinsTable.createdAt],
+    lastUsedAt = this[DevicePinsTable.lastUsedAt],
+)
+
+private fun org.jetbrains.exposed.sql.ResultRow.toAddressDto(): AddressDto = AddressDto(
+    id = this[AddressesTable.id].toString(),
+    userId = this[AddressesTable.userId].toString(),
+    city = this[AddressesTable.city],
+    street = this[AddressesTable.street],
+    house = this[AddressesTable.house],
+    apartment = this[AddressesTable.apartment],
+    comment = this[AddressesTable.comment],
+)
+
+private fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
+    val orderId = this[OrdersTable.id]
+    val items = OrderItemsTable.selectAll().where { OrderItemsTable.orderId eq orderId }.map { itemRow ->
+        OrderItemDto(
+            productId = itemRow[OrderItemsTable.productId].toString(),
+            productName = itemRow[OrderItemsTable.productName],
+            quantity = itemRow[OrderItemsTable.quantity],
+            priceSnapshot = itemRow[OrderItemsTable.priceSnapshot],
+        )
+    }
+    return OrderDto(
+        id = orderId.toString(),
+        number = this[OrdersTable.number],
+        userId = this[OrdersTable.userId].toString(),
+        status = OrderStatus.valueOf(this[OrdersTable.status]),
+        items = items,
+        totalAmount = this[OrdersTable.totalAmount],
+        deliveryAddressId = this[OrdersTable.deliveryAddressId].toString(),
+        paymentId = this[OrdersTable.paymentId]?.toString(),
+        createdAt = this[OrdersTable.createdAt],
+        comment = this[OrdersTable.comment],
+    )
+}
+
+private fun org.jetbrains.exposed.sql.ResultRow.toPaymentDto(): PaymentDto = PaymentDto(
+    id = this[PaymentsTable.id].toString(),
+    orderId = this[PaymentsTable.orderId].toString(),
+    method = PaymentMethod.valueOf(this[PaymentsTable.method]),
+    status = PaymentStatus.valueOf(this[PaymentsTable.status]),
+    amount = this[PaymentsTable.amount],
+    transactionId = this[PaymentsTable.transactionId],
+)
+
+// UUID helpers
+private fun uuidFrom(id: String): java.util.UUID = java.util.UUID.fromString(id)
+
+private fun parseUuid(id: String): java.util.UUID =
+    runCatching { java.util.UUID.fromString(id) }.getOrElse {
+        throw ApiException(HttpStatusCode.BadRequest, "INVALID_UUID", "Invalid UUID: $id")
+    }
+
 private fun isAdminEmail(email: String): Boolean {
     val configured = System.getProperty("shopkmp.admin.emails")
         ?: System.getenv("ADMIN_EMAILS")
@@ -862,7 +1016,8 @@ private fun authBackendMode(): String =
         .lowercase()
 
 private fun validateEmail(email: String) {
-    if (!email.contains("@") || !email.contains(".")) {
+    val regex = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+    if (!regex.matches(email.trim())) {
         throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Invalid email")
     }
 }
@@ -897,14 +1052,6 @@ private fun validatePin(pin: String) {
     }
 }
 
-private fun ProductRecord.withNormalizedImageUrls(): ProductRecord =
-    copy(imageUrls = imageUrls.map(::normalizeProductImageUrl))
-
-private fun normalizeProductImageUrl(url: String): String {
-    val fileName = url.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() } ?: "mock.png"
-    return productImageUrl(fileName)
-}
-
 private fun productImageUrl(fileName: String): String {
     val publicBaseUrl = (System.getProperty("shopkmp.public.base.url") ?: System.getenv("PUBLIC_BASE_URL") ?: "http://127.0.0.1:8080")
         .trim()
@@ -920,5 +1067,3 @@ private fun <T> List<T>.page(page: Int, size: Int): PageResponse<T> {
     val totalPages = if (isEmpty()) 0 else ceil(this.size.toDouble() / safeSize).toInt()
     return PageResponse(subList(from, to), safePage, safeSize, totalPages, this.size)
 }
-
-private fun pinKey(userId: String, deviceId: String): String = "$userId:$deviceId"

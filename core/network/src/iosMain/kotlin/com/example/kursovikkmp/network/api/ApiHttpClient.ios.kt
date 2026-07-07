@@ -30,12 +30,14 @@ internal actual class ApiHttpClient(
             socketTimeoutMillis = 30_000
         }
         install(Logging) {
+            // L3: LogLevel.HEADERS вместо ALL — не логирует тела ответов,
+            // чтобы access/refresh-токены не уходили в логи.
             logger = object : Logger {
                 override fun log(message: String) {
                     println("KtorClient: $message")
                 }
             }
-            level = LogLevel.ALL
+            level = LogLevel.HEADERS
             sanitizeHeader { header ->
                 header == HttpHeaders.Authorization
             }

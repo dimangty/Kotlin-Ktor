@@ -38,11 +38,7 @@ kotlin {
             implementation(project(":core:network"))
             implementation(project(":core:uikit"))
             implementation(project(":core:settings"))
-            implementation(project(":core:memorycache"))
-            implementation(project(":core:database"))
             implementation(project(":core:remoteresult"))
-            implementation(project(":core:domain"))
-            implementation(project(":core:validation"))
 
             implementation(project(":feature:main"))
 

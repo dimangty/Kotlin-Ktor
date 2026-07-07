@@ -22,6 +22,8 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.errors.IOException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
@@ -30,6 +32,13 @@ internal class RequestExecutor(
     private val json: Json,
     private val backendSession: BackendSession,
 ) {
+    // M11: Mutex сериализует refresh — параллельные 401 ждут одного refresh,
+    // а не запускают второй с уже использованным refresh-токеном.
+    private val refreshMutex = Mutex()
+    private var lastRefreshResult: Boolean = false
+    private var lastRefreshTime: Long = 0L
+    private val refreshCooldownMs = 5000L
+
     suspend inline fun <reified T> execute(
         method: HttpMethod,
         path: String,
@@ -50,13 +59,14 @@ internal class RequestExecutor(
                     RemoteResult.Success(Unit as T)
                 response.status.isSuccess() ->
                     RemoteResult.Success(response.body())
+                response.status.value == 401 && parseErrorCode(response.bodyAsText()) == "INVALID_PIN" ->
+                    parseServerError(response)
+                response.status.value == 423 && parseErrorCode(response.bodyAsText()) == "PIN_LOCKED" ->
+                    parseServerError(response)
                 response.status.value == 401 ->
                     RemoteResult.Error.ServerSignError
                 else ->
-                    RemoteResult.Error.ServerError(
-                        code = response.status.value,
-                        message = parseErrorMessage(response.bodyAsText()),
-                    )
+                    parseServerError(response)
             }
         } catch (_: HttpRequestTimeoutException) {
             RemoteResult.Error.TimeoutError
@@ -68,6 +78,21 @@ internal class RequestExecutor(
             RemoteResult.Error.ServerError(code = -1, message = error.message.orEmpty())
         }
     }
+
+    // M6: парсит серверную ошибку с errorCode и details (attemptsLeft, lockedUntil, items).
+    private suspend fun parseServerError(response: HttpResponse): RemoteResult.Error.ServerError {
+        val body = response.bodyAsText()
+        val parsed = runCatching { json.decodeFromString<ApiErrorWrapper>(body).error }.getOrNull()
+        return RemoteResult.Error.ServerError(
+            code = response.status.value,
+            message = parsed?.message ?: parseErrorMessage(body),
+            errorCode = parsed?.code,
+            details = parsed?.details,
+        )
+    }
+
+    private fun parseErrorCode(body: String): String? =
+        runCatching { json.decodeFromString<ApiErrorWrapper>(body).error?.code }.getOrNull()
 
     suspend fun sendRequest(
         method: HttpMethod,
@@ -100,21 +125,30 @@ internal class RequestExecutor(
         }.getOrNull().orEmpty().ifBlank { rawBody }
     }
 
-    suspend fun refreshTokens(): Boolean {
+    // M11: Сериализованный refresh через Mutex — предотвращает гонку при параллельных 401.
+    suspend fun refreshTokens(): Boolean = refreshMutex.withLock {
         val refreshToken = backendSession.refreshToken
         if (refreshToken.isBlank()) {
             backendSession.clearTokens()
-            return false
+            return@withLock false
         }
 
-        return runCatching {
+        // Если недавний refresh уже успешен — не повторяем, токен обновлён.
+        val now = currentTimeMs()
+        if (lastRefreshResult && (now - lastRefreshTime) < refreshCooldownMs) {
+            return@withLock true
+        }
+
+        runCatching {
             val response = apiHttpClient.client.post("${ApiRoute.AUTH}/refresh") {
                 contentType(ContentType.Application.Json)
                 setBody(RefreshRequest(refreshToken))
             }
             if (!response.status.isSuccess()) {
                 backendSession.clearTokens()
-                return false
+                lastRefreshResult = false
+                lastRefreshTime = now
+                return@runCatching false
             }
             val tokens = response.body<TokenResponse>()
             backendSession.saveTokens(
@@ -122,10 +156,17 @@ internal class RequestExecutor(
                 accessToken = tokens.accessToken,
                 refreshToken = tokens.refreshToken,
             )
+            lastRefreshResult = true
+            lastRefreshTime = now
             true
         }.getOrElse {
             backendSession.clearTokens()
+            lastRefreshResult = false
+            lastRefreshTime = currentTimeMs()
             false
         }
     }
+
+    // Платформенно-независимое время (kotlinx-datetime уже в зависимостях).
+    private fun currentTimeMs(): Long = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
 }

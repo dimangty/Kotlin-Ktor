@@ -1,0 +1,33 @@
+# Git
+.git
+.gitignore
+
+# IDE
+.idea/
+.claude/
+.DS_Store
+
+# Gradle / Kotlin caches
+.gradle/
+.kotlin/
+**/build/
+
+# Platform-specific
+local.properties
+
+# iOS app — не нужен для backend
+iosApp/
+
+# Android client — не нужен для backend
+composeApp/
+
+# Документация и misc — не нужны в образе
+docs/
+misc/
+review.md
+README1.md
+
+# Docker-файлы не нужны внутри build context
+docker-compose.yml
+Dockerfile
+.dockerignore

@@ -40,7 +40,10 @@ dependencies {
     implementation(libs.password4j)
     implementation(libs.jwks.rsa)
     implementation(libs.logback.classic)
+    // H2 для fallback при локальном запуске без PostgreSQL
+    implementation("com.h2database:h2:2.3.232")
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.ktor.server.test.host)
+    testImplementation("com.h2database:h2:2.3.232")
 }

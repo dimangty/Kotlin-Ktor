@@ -5,7 +5,7 @@ data class ShopProduct(
     val name: String,
     val category: String,
     val description: String,
-    val priceRub: Int,
+    val priceRub: Double,
     val stock: Int,
     val rating: Double,
     val reviews: Int,
@@ -15,8 +15,9 @@ data class ShopProduct(
 data class ShopCartItem(
     val product: ShopProduct,
     val quantity: Int,
+    val serverTotalRub: Double? = null,
 ) {
-    val totalRub: Int get() = product.priceRub * quantity
+    val totalRub: Double get() = serverTotalRub ?: product.priceRub * quantity
 }
 
 enum class ShopPaymentMethod {
@@ -27,6 +28,8 @@ enum class ShopPaymentMethod {
 
 enum class ShopOrderStatus {
     Created,
+    Paid,
+    Assembling,
     Delivering,
     Completed,
     Cancelled,
@@ -35,7 +38,7 @@ enum class ShopOrderStatus {
 data class ShopOrder(
     val number: Int,
     val status: ShopOrderStatus,
-    val totalRub: Int,
+    val totalRub: Double,
     val deliveryAddress: String,
     val paymentMethod: ShopPaymentMethod,
 )

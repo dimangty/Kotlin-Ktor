@@ -122,7 +122,8 @@
 <rect x="1660.0" y="168" width="80" height="8" rx="4" fill="#3a3a35" stroke="none" stroke-width="1"/>
 <path d="M1545 194 h310 v52 h-310 z" fill="#0f766e"/>
 <text x="1565" y="227" font-family="DejaVu Sans, Verdana, sans-serif" font-size="18" fill="#ffffff" font-weight="bold" text-anchor="start" >ShopKMP</text>
-<circle cx="1785" cy="220" r="10" fill="none" stroke="#ffffff" stroke-width="2"/>
+<circle cx="1783" cy="218" r="8" fill="none" stroke="#ffffff" stroke-width="2"/>
+<line x1="1789" y1="224" x2="1795" y2="230" stroke="#ffffff" stroke-width="2.4"/>
 <circle cx="1823" cy="216" r="6" fill="#ffffff" stroke="none" stroke-width="1"/>
 <path d="M1813 232 q10 -12 20 0 z" fill="#ffffff"/>
 <rect x="1565" y="260" width="270" height="36" rx="18" fill="#f1efe8" stroke="#d7d2c8" stroke-width="1"/>
@@ -144,14 +145,20 @@
 <text x="1717" y="566" font-family="DejaVu Sans, Verdana, sans-serif" font-size="14" fill="#1f1f1b" font-weight="bold" text-anchor="start" >Блендер</text>
 <text x="1717" y="590" font-family="DejaVu Sans, Verdana, sans-serif" font-size="14" fill="#0f766e" font-weight="bold" text-anchor="start" >6 490 ₽</text>
 <line x1="1545" y1="772" x2="1855" y2="772" stroke="#d7d2c8" stroke-width="1"/>
-<circle cx="1583.75" cy="796" r="7" fill="none" stroke="#0f766e" stroke-width="2.2"/>
-<circle cx="1583.75" cy="796" r="3.2" fill="#0f766e" stroke="none" stroke-width="1"/>
+<path d="M1574.75 797 L1583.75 788 L1592.75 797" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1577.75 797 v8 h4.5 v-5 h3 v5 h4.5 v-8" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="1583.75" y="824" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#0f766e" font-weight="normal" text-anchor="middle" >Главная</text>
-<circle cx="1661.25" cy="796" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<rect x="1653.25" y="788" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="1653.25" y="797" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="1662.25" y="788" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="1662.25" y="797" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
 <text x="1661.25" y="824" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Каталог</text>
-<circle cx="1738.75" cy="796" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M1727.75 788 h3 l2.4 11 h11.2 l2.8-8 h-14.5" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="1735.25" cy="804" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
+<circle cx="1743.25" cy="804" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
 <text x="1738.75" y="824" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Корзина</text>
-<circle cx="1816.25" cy="796" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<circle cx="1816.25" cy="792" r="4" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M1808.25 805 a8 8 0 0 1 16 0" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round"/>
 <text x="1816.25" y="824" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Профиль</text>
 <text x="220.0" y="928" font-family="DejaVu Sans, Verdana, sans-serif" font-size="19" fill="#0f766e" font-weight="bold" text-anchor="middle" >6 · Карточка товара</text>
 <rect x="55" y="950" width="330" height="700" rx="42" fill="#20201c" stroke="none" stroke-width="1"/>
@@ -174,14 +181,20 @@
 <rect x="85" y="1442" width="270" height="46" rx="14" fill="#0f766e" stroke="none" stroke-width="1"/>
 <text x="220.0" y="1471" font-family="DejaVu Sans, Verdana, sans-serif" font-size="15" fill="#ffffff" font-weight="bold" text-anchor="middle" >Добавить в корзину</text>
 <line x1="65" y1="1572" x2="375" y2="1572" stroke="#d7d2c8" stroke-width="1"/>
-<circle cx="103.75" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M94.75 1597 L103.75 1588 L112.75 1597" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M97.75 1597 v8 h4.5 v-5 h3 v5 h4.5 v-8" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="103.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Главная</text>
-<circle cx="181.25" cy="1596" r="7" fill="none" stroke="#0f766e" stroke-width="2.2"/>
-<circle cx="181.25" cy="1596" r="3.2" fill="#0f766e" stroke="none" stroke-width="1"/>
+<rect x="173.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#0f766e" stroke-width="2"/>
+<rect x="173.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#0f766e" stroke-width="2"/>
+<rect x="182.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#0f766e" stroke-width="2"/>
+<rect x="182.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#0f766e" stroke-width="2"/>
 <text x="181.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#0f766e" font-weight="normal" text-anchor="middle" >Каталог</text>
-<circle cx="258.75" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M247.75 1588 h3 l2.4 11 h11.2 l2.8-8 h-14.5" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="255.25" cy="1604" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
+<circle cx="263.25" cy="1604" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
 <text x="258.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Корзина</text>
-<circle cx="336.25" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<circle cx="336.25" cy="1592" r="4" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M328.25 1605 a8 8 0 0 1 16 0" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round"/>
 <text x="336.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Профиль</text>
 <text x="590.0" y="928" font-family="DejaVu Sans, Verdana, sans-serif" font-size="19" fill="#0f766e" font-weight="bold" text-anchor="middle" >7 · Корзина / оформление</text>
 <rect x="425" y="950" width="330" height="700" rx="42" fill="#20201c" stroke="none" stroke-width="1"/>
@@ -209,14 +222,20 @@
 <rect x="455" y="1346" width="270" height="46" rx="14" fill="#0f766e" stroke="none" stroke-width="1"/>
 <text x="590.0" y="1375" font-family="DejaVu Sans, Verdana, sans-serif" font-size="15" fill="#ffffff" font-weight="bold" text-anchor="middle" >Подтвердить заказ</text>
 <line x1="435" y1="1572" x2="745" y2="1572" stroke="#d7d2c8" stroke-width="1"/>
-<circle cx="473.75" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M464.75 1597 L473.75 1588 L482.75 1597" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M467.75 1597 v8 h4.5 v-5 h3 v5 h4.5 v-8" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="473.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Главная</text>
-<circle cx="551.25" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<rect x="543.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="543.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="552.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="552.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
 <text x="551.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Каталог</text>
-<circle cx="628.75" cy="1596" r="7" fill="none" stroke="#0f766e" stroke-width="2.2"/>
-<circle cx="628.75" cy="1596" r="3.2" fill="#0f766e" stroke="none" stroke-width="1"/>
+<path d="M617.75 1588 h3 l2.4 11 h11.2 l2.8-8 h-14.5" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="625.25" cy="1604" r="1.9" fill="#0f766e" stroke="none" stroke-width="1"/>
+<circle cx="633.25" cy="1604" r="1.9" fill="#0f766e" stroke="none" stroke-width="1"/>
 <text x="628.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#0f766e" font-weight="normal" text-anchor="middle" >Корзина</text>
-<circle cx="706.25" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<circle cx="706.25" cy="1592" r="4" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M698.25 1605 a8 8 0 0 1 16 0" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round"/>
 <text x="706.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Профиль</text>
 <text x="960.0" y="928" font-family="DejaVu Sans, Verdana, sans-serif" font-size="19" fill="#0f766e" font-weight="bold" text-anchor="middle" >8 · История заказов</text>
 <rect x="795" y="950" width="330" height="700" rx="42" fill="#20201c" stroke="none" stroke-width="1"/>
@@ -241,14 +260,20 @@
 <text x="1079" y="1304" font-family="DejaVu Sans, Verdana, sans-serif" font-size="14.5" fill="#1f1f1b" font-weight="bold" text-anchor="end" >2 490 ₽</text>
 <text x="960.0" y="1380" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" font-style="italic">Нажатие открывает детали заказа</text>
 <line x1="805" y1="1572" x2="1115" y2="1572" stroke="#d7d2c8" stroke-width="1"/>
-<circle cx="843.75" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M834.75 1597 L843.75 1588 L852.75 1597" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M837.75 1597 v8 h4.5 v-5 h3 v5 h4.5 v-8" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="843.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Главная</text>
-<circle cx="921.25" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<rect x="913.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="913.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="922.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="922.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
 <text x="921.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Каталог</text>
-<circle cx="998.75" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M987.75 1588 h3 l2.4 11 h11.2 l2.8-8 h-14.5" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="995.25" cy="1604" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
+<circle cx="1003.25" cy="1604" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
 <text x="998.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Корзина</text>
-<circle cx="1076.25" cy="1596" r="7" fill="none" stroke="#0f766e" stroke-width="2.2"/>
-<circle cx="1076.25" cy="1596" r="3.2" fill="#0f766e" stroke="none" stroke-width="1"/>
+<circle cx="1076.25" cy="1592" r="4" fill="none" stroke="#0f766e" stroke-width="2.2"/>
+<path d="M1068.25 1605 a8 8 0 0 1 16 0" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round"/>
 <text x="1076.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#0f766e" font-weight="normal" text-anchor="middle" >Профиль</text>
 <text x="1330.0" y="928" font-family="DejaVu Sans, Verdana, sans-serif" font-size="19" fill="#0f766e" font-weight="bold" text-anchor="middle" >9 · Профиль</text>
 <rect x="1165" y="950" width="330" height="700" rx="42" fill="#20201c" stroke="none" stroke-width="1"/>
@@ -279,14 +304,20 @@
 <rect x="1195" y="1464" width="270" height="46" rx="14" fill="none" stroke="#b91c1c" stroke-width="1.5"/>
 <text x="1330.0" y="1493" font-family="DejaVu Sans, Verdana, sans-serif" font-size="15" fill="#b91c1c" font-weight="bold" text-anchor="middle" >Выйти из аккаунта</text>
 <line x1="1175" y1="1572" x2="1485" y2="1572" stroke="#d7d2c8" stroke-width="1"/>
-<circle cx="1213.75" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M1204.75 1597 L1213.75 1588 L1222.75 1597" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1207.75 1597 v8 h4.5 v-5 h3 v5 h4.5 v-8" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="1213.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Главная</text>
-<circle cx="1291.25" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<rect x="1283.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="1283.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="1292.25" y="1588" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
+<rect x="1292.25" y="1597" width="7" height="7" rx="1.6" fill="none" stroke="#5d5b55" stroke-width="2"/>
 <text x="1291.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Каталог</text>
-<circle cx="1368.75" cy="1596" r="7" fill="none" stroke="#5d5b55" stroke-width="2.2"/>
+<path d="M1357.75 1588 h3 l2.4 11 h11.2 l2.8-8 h-14.5" fill="none" stroke="#5d5b55" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="1365.25" cy="1604" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
+<circle cx="1373.25" cy="1604" r="1.9" fill="#5d5b55" stroke="none" stroke-width="1"/>
 <text x="1368.75" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#5d5b55" font-weight="normal" text-anchor="middle" >Корзина</text>
-<circle cx="1446.25" cy="1596" r="7" fill="none" stroke="#0f766e" stroke-width="2.2"/>
-<circle cx="1446.25" cy="1596" r="3.2" fill="#0f766e" stroke="none" stroke-width="1"/>
+<circle cx="1446.25" cy="1592" r="4" fill="none" stroke="#0f766e" stroke-width="2.2"/>
+<path d="M1438.25 1605 a8 8 0 0 1 16 0" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-linecap="round"/>
 <text x="1446.25" y="1624" font-family="DejaVu Sans, Verdana, sans-serif" font-size="12" fill="#0f766e" font-weight="normal" text-anchor="middle" >Профиль</text>
 <text x="1700.0" y="928" font-family="DejaVu Sans, Verdana, sans-serif" font-size="19" fill="#0f766e" font-weight="bold" text-anchor="middle" >10 · Редактирование профиля</text>
 <rect x="1535" y="950" width="330" height="700" rx="42" fill="#20201c" stroke="none" stroke-width="1"/>

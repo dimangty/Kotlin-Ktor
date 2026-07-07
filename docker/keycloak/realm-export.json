@@ -18,6 +18,52 @@
       "serviceAccountsEnabled": true,
       "authorizationServicesEnabled": true,
       "redirectUris": [],
+      "webOrigins": [],
+      "authorizationSettings": {
+        "resources": [
+          {
+            "name": "token-exchange-resource",
+            "type": "urn:shopkmp:resources:token-exchange",
+            "uris": ["/*"]
+          }
+        ],
+        "policies": [
+          {
+            "name": "token-exchange-policy",
+            "type": "role",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "roles": "[{\"id\":\"admin\",\"required\":false}]"
+            }
+          },
+          {
+            "name": "service-account-policy",
+            "type": "role",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "roles": "[{\"id\":\"default-roles-shopkmp\",\"required\":false}]"
+            }
+          }
+        ],
+        "scopes": [
+          {
+            "name": "token-exchange"
+          }
+        ]
+      }
+    },
+    {
+      "clientId": "shopkmp-mobile",
+      "name": "ShopKMP Mobile Client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [],
       "webOrigins": []
     }
   ],
@@ -26,7 +72,38 @@
       {
         "name": "admin",
         "description": "ShopKMP administrator"
+      },
+      {
+        "name": "user",
+        "description": "ShopKMP regular user"
       }
     ]
-  }
+  },
+  "defaultRole": {
+    "name": "default-roles-shopkmp",
+    "description": "Default role for shopkmp realm users",
+    "composite": true,
+    "clientRole": false,
+    "composites": {
+      "realm": ["user"]
+    }
+  },
+  "users": [
+    {
+      "username": "admin@shopkmp.local",
+      "email": "admin@shopkmp.local",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Shop",
+      "lastName": "Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "admin_secret",
+          "temporary": false
+        }
+      ],
+      "realmRoles": ["admin", "user"]
+    }
+  ]
 }

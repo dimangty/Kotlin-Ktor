@@ -274,6 +274,7 @@ internal data class ProductRecord(
 
 @Serializable
 internal data class DevicePinRecord(
+    val id: String,
     val userId: String,
     val deviceId: String,
     val deviceName: String,

@@ -1,0 +1,143 @@
+package com.example.kursovikkmp.backend
+
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+// M13: Тесты PIN-блокировок (5 попыток → блокировка, 3 блокировки → удаление)
+class PinLockoutTest {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @BeforeTest
+    fun setup() {
+        System.setProperty("shopkmp.auth.backend", "local")
+    }
+
+    @AfterTest
+    fun cleanup() {
+        System.clearProperty("shopkmp.auth.backend")
+    }
+
+    @Test
+    fun invalidPinReturnsAttemptsLeft() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"pinuser@example.com","password":"S3cret!pass","fullName":"Pin User","phone":"+79130000010"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        client.postJson(
+            "/api/v1/auth/pin",
+            """{"deviceId":"11111111-1111-1111-1111-111111111120","deviceName":"Pixel 8","pin":"4821"}""",
+            accessToken,
+        )
+
+        // Неверный PIN — должна быть 401 с attemptsLeft в details
+        val wrongPin = client.postJson(
+            "/api/v1/auth/pin/login",
+            """{"deviceId":"11111111-1111-1111-1111-111111111120","pin":"0000"}""",
+        )
+        assertEquals(HttpStatusCode.Unauthorized, wrongPin.status)
+        val body = wrongPin.bodyJson().jsonObject
+        assertEquals("INVALID_PIN", body["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        // attemptsLeft должен присутствовать в details
+        val details = body["error"]?.jsonObject?.get("details")?.jsonObject
+        assertNotNull(details)
+        assertNotNull(details["attemptsLeft"])
+    }
+
+    @Test
+    fun fiveFailedAttemptsLockPin() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"lockpin@example.com","password":"S3cret!pass","fullName":"Lock User","phone":"+79130000011"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        client.postJson(
+            "/api/v1/auth/pin",
+            """{"deviceId":"22222222-2222-2222-2222-222222222221","deviceName":"Pixel 8","pin":"4821"}""",
+            accessToken,
+        )
+
+        // 5 неверных попыток
+        repeat(5) {
+            client.postJson(
+                "/api/v1/auth/pin/login",
+                """{"deviceId":"22222222-2222-2222-2222-222222222221","pin":"0000"}""",
+            )
+        }
+
+        // 6-я попытка — должен быть 423 PIN_LOCKED
+        val lockedResponse = client.postJson(
+            "/api/v1/auth/pin/login",
+            """{"deviceId":"22222222-2222-2222-2222-222222222221","pin":"0000"}""",
+        )
+        assertEquals(HttpStatusCode(423, "Locked"), lockedResponse.status)
+        val body = lockedResponse.bodyJson().jsonObject
+        assertEquals("PIN_LOCKED", body["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        val details = body["error"]?.jsonObject?.get("details")?.jsonObject
+        assertNotNull(details)
+        assertNotNull(details["lockedUntil"])
+    }
+
+    @Test
+    fun sessionEndpointReturnsUserProfile() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"sessionuser@example.com","password":"S3cret!pass","fullName":"Session User","phone":"+79130000012"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        // M1: GET /auth/session возвращает профиль пользователя
+        val session = client.get("/api/v1/auth/session") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.OK, session.status)
+        val sessionBody = session.bodyJson().jsonObject
+        assertEquals("sessionuser@example.com", sessionBody["email"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun sessionEndpointReturns401WithoutToken() = testApplication {
+        application { module() }
+
+        val session = client.get("/api/v1/auth/session")
+        assertEquals(HttpStatusCode.Unauthorized, session.status)
+    }
+
+    private suspend fun io.ktor.client.HttpClient.postJson(
+        path: String,
+        body: String,
+        bearerToken: String? = null,
+    ) = post(path) {
+        contentType(ContentType.Application.Json)
+        bearerToken?.let { bearerAuth(it) }
+        setBody(body)
+    }
+
+    private suspend fun io.ktor.client.statement.HttpResponse.bodyJson() =
+        json.parseToJsonElement(bodyAsText())
+}

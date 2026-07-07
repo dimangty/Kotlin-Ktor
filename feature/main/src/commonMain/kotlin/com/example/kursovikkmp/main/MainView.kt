@@ -31,12 +31,28 @@ import org.koin.core.parameter.parametersOf
 @Composable
 fun MainView() {
     val authService = koinInject<AuthService>()
-    val startDestination = if (authService.hasConfiguredPin()) {
-        NavigationAction.NavigateToPinLogin
-    } else if (authService.hasSavedSession()) {
-        NavigationAction.NavigateToMain
-    } else {
-        NavigationAction.NavigateToLogin
+    // M1: асинхронное восстановление сессии — при протухшем refresh-токене
+    // пользователь попадёт на Login, а не на пустой Main.
+    var sessionRestored by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var startDestination by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<NavigationAction>(NavigationAction.NavigateToLogin)
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        startDestination = if (authService.hasConfiguredPin()) {
+            NavigationAction.NavigateToPinLogin
+        } else if (authService.hasSavedSession()) {
+            // Проверяем сессию на сервере: если токены протухли — попадём на Login.
+            val restored = authService.restoreSession()
+            if (restored) NavigationAction.NavigateToMain else NavigationAction.NavigateToLogin
+        } else {
+            NavigationAction.NavigateToLogin
+        }
+        sessionRestored = true
+    }
+    if (!sessionRestored) {
+        // Splash-экран во время восстановления сессии
+        com.example.kursovikkmp.uikit.component.main.EpsRootScaffold { }
+        return
     }
     val backstack = rememberNavBackStack(
         RoutesSerializationConfig,

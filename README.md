@@ -286,6 +286,7 @@ Backend предоставляет REST API (`/api/v1`), защищённое JW
 | `POST` | `/api/v1/auth/register` | нет | Регистрация: создаёт пользователя в Keycloak и профиль в БД |
 | `POST` | `/api/v1/auth/login` | нет | Вход по email/паролю, проксирует token endpoint Keycloak |
 | `POST` | `/api/v1/auth/refresh` | нет | Обмен refresh-токена на новую пару токенов |
+| `GET` | `/api/v1/auth/session` | Bearer | Тихое восстановление сессии на старте приложения |
 | `POST` | `/api/v1/auth/logout` | Bearer | Отзыв refresh-токена (logout в Keycloak) |
 
 **`POST /api/v1/auth/register`**
@@ -594,7 +595,7 @@ PIN-код проверяется на backend и привязан к паре �
 - `docker-compose.yml` для локального окружения проекта;
 - сервисы `postgres`, `keycloak-db`, `keycloak`, `opensearch`, `opensearch-dashboards`, `fluent-bit`.
 
-Контейнер `app` поднимает реальный Kotlin backend на Ktor с endpoint `GET /health` и REST API `/api/v1` по контракту выше: auth/PIN, профиль, категории, товары, корзина, заказы, адреса, платежи и отзывы. Для локального демонстрационного запуска состояние хранится в памяти процесса, а access-логи пишутся в JSON-файл, который **Fluent Bit** читает и отправляет в **OpenSearch** (индекс `shopkmp-logs-*`) — так демонстрируется рабочий конвейер мониторинга (аналог ELK: сбор → хранение → визуализация).
+Контейнер `app` поднимает реальный Kotlin backend на Ktor с endpoint `GET /health` и REST API `/api/v1` по контракту выше: auth/PIN, профиль, категории, товары, корзина, заказы, адреса, платежи и отзывы. Бизнес-данные хранятся в PostgreSQL через слой Exposed ORM с Flyway-миграциями (схема по ERD из этого документа). Access-логи пишутся в JSON-файл, который **Fluent Bit** читает и отправляет в **OpenSearch** (индекс `shopkmp-logs-*`) — так демонстрируется рабочий конвейер мониторинга (аналог ELK: сбор → хранение → визуализация).
 
 ### Порты локального окружения
 

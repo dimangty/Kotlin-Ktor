@@ -4,7 +4,10 @@
     <application
         android:name=".KursovikApplication"
         android:allowBackup="false"
-        android:supportsRtl="true">
+        android:label="ShopKMP"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.Light.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true"
