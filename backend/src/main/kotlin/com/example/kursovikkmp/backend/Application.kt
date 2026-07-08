@@ -61,9 +61,12 @@ fun Application.module() {
     }
     install(CallLogging)
     install(CORS) {
-        // L2: anyHost() допустимо только для локального демо.
-        // В продакшене следует ограничить конкретными доменами через hosts.
-        anyHost()
+        val allowedOrigins = System.getenv("ALLOWED_ORIGINS")?.takeIf { it.isNotBlank() }
+        if (allowedOrigins != null) {
+            allowedOrigins.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { allowHost(it) }
+        } else {
+            anyHost()
+        }
         allowHeader(HttpHeaders.Authorization)
         allowHeader(HttpHeaders.ContentType)
         allowMethod(HttpMethod.Delete)
@@ -105,6 +108,22 @@ fun Application.module() {
         }
         get("/images/products/{name}") {
             call.respondBytes(MockImages.productPng, ContentType.Image.PNG)
+        }
+        get("/uploads/{path...}") {
+            val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
+            val uploadsRoot = Path.of(System.getenv("UPLOADS_DIR") ?: "uploads").toAbsolutePath().normalize()
+            val file = uploadsRoot.resolve(requestPath).toAbsolutePath().normalize()
+            if (!file.startsWith(uploadsRoot) || !Files.exists(file) || !Files.isRegularFile(file)) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+            val contentType = when (file.toString().substringAfterLast('.').lowercase()) {
+                "png" -> ContentType.Image.PNG
+                "jpg", "jpeg" -> ContentType.Image.JPEG
+                "gif" -> ContentType.Image.GIF
+                else -> ContentType.Application.OctetStream
+            }
+            call.respondBytes(Files.readAllBytes(file), contentType)
         }
 
         route("/api/v1") {

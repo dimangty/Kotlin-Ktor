@@ -133,5 +133,6 @@ internal object DevicePinsTable : Table("device_pins") {
     override val primaryKey = PrimaryKey(id)
     init {
         uniqueIndex("device_pins_user_device_idx", userId, deviceId)
+        uniqueIndex("device_pins_device_idx", deviceId)
     }
 }

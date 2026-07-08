@@ -24,7 +24,14 @@ internal object DatabaseFactory {
             }
 
         if (jdbcUrl.isNullOrBlank()) {
-            // Fallback: H2 in-memory в PostgreSQL-режиме для тестов/локального запуска без Docker.
+            val isTest = System.getProperty("shopkmp.test") == "true"
+            val isLocal = (System.getenv("APP_ENV") ?: "").trim().lowercase() == "local"
+            if (!isTest && !isLocal) {
+                throw IllegalStateException(
+                    "Database is not configured. Set POSTGRES_HOST/POSTGRES_PORT/POSTGRES_DB " +
+                        "or DATABASE_URL/JDBC_DATABASE_URL. H2 fallback is only available in APP_ENV=local or tests."
+                )
+            }
             System.err.println("Database is not configured. Using H2 in-memory (PostgreSQL mode).")
             val h2Config = HikariConfig().apply {
                 this.jdbcUrl = "jdbc:h2:mem:shopkmp;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"

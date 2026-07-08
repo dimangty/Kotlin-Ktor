@@ -2,6 +2,7 @@ package com.example.kursovikkmp.backend
 
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -11,6 +12,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import java.time.Instant
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -28,12 +32,14 @@ class ApplicationTest {
     @BeforeTest
     fun setUp() {
         System.setProperty("shopkmp.auth.backend", "local")
+        System.setProperty("shopkmp.test", "true")
     }
 
     @AfterTest
     fun tearDown() {
         System.clearProperty("shopkmp.auth.backend")
         System.clearProperty("shopkmp.admin.emails")
+        System.clearProperty("shopkmp.test")
     }
 
     @Test
@@ -186,6 +192,99 @@ class ApplicationTest {
         assertEquals(17, stock.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toInt())
     }
 
+    @Test
+    fun registrationDuplicateEmailReturns409() = testApplication {
+        application { module() }
+
+        client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"dupe@example.com","password":"S3cret!pass1","fullName":"User One","phone":"+79130000100"}""",
+        )
+        val conflict = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"dupe@example.com","password":"S3cret!pass2","fullName":"User Two","phone":"+79130000200"}""",
+        )
+        assertEquals(HttpStatusCode.Conflict, conflict.status)
+        assertEquals("EMAIL_ALREADY_EXISTS", conflict.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun webhookSignatureValidation() = testApplication {
+        System.setProperty("shopkmp.admin.emails", "admin@example.com")
+        System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
+        try {
+            application { module() }
+
+            val register = client.postJson(
+                "/api/v1/auth/register",
+                """{"email":"whuser@example.com","password":"S3cret!pass","fullName":"Webhook User","phone":"+79130000203"}""",
+            )
+            val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+            assertNotNull(accessToken)
+
+            val address = client.postJson(
+                "/api/v1/addresses",
+                """{"city":"Moscow","street":"Tverskaya","house":"1","apartment":"1"}""",
+                accessToken,
+            )
+            val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            assertNotNull(addressId)
+
+            client.postJson(
+                "/api/v1/cart/items",
+                """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""",
+                accessToken,
+            )
+            val order = client.postJson(
+                "/api/v1/orders",
+                """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""",
+                accessToken,
+            )
+            val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+            assertNotNull(paymentId)
+
+            client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+
+            val body = """{"paymentId":"$paymentId","status":"CAPTURED","transactionId":"tx-1"}"""
+            val timestamp = Instant.now().epochSecond
+            val webhookId = "wh-id-1"
+            val signedPayload = "$timestamp:$webhookId:$body"
+            val signature = hmacHex("test_webhook_secret", signedPayload)
+
+            val valid = client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", webhookId)
+                header("X-Webhook-Signature", signature)
+                setBody(body)
+            }
+            assertEquals(HttpStatusCode.NoContent, valid.status)
+
+            val replay = client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", webhookId)
+                header("X-Webhook-Signature", signature)
+                setBody(body)
+            }
+            assertEquals(HttpStatusCode.Conflict, replay.status)
+            assertEquals("ALREADY_PROCESSED", replay.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+
+            val wrongSig = client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", "wh-id-2")
+                header("X-Webhook-Signature", "bad_signature")
+                setBody(body)
+            }
+            assertEquals(HttpStatusCode.Unauthorized, wrongSig.status)
+            assertEquals("INVALID_SIGNATURE", wrongSig.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        } finally {
+            System.clearProperty("PAYMENT_WEBHOOK_SECRET")
+        }
+        System.clearProperty("shopkmp.admin.emails")
+    }
+
     private suspend fun io.ktor.client.HttpClient.postJson(
         path: String,
         body: String,
@@ -208,4 +307,10 @@ class ApplicationTest {
 
     private suspend fun io.ktor.client.statement.HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
+
+    private fun hmacHex(secret: String, body: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
 }

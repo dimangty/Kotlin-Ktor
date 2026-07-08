@@ -4,6 +4,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.PartData
 import io.ktor.http.content.forEachPart
+import io.ktor.http.content.streamProvider
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
@@ -18,8 +19,11 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import java.security.MessageDigest
+import java.time.Instant
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
@@ -90,14 +94,43 @@ internal fun Route.userRoutes(store: ShopStore) {
         put("/avatar") {
             val user = call.requireUser(store)
             val avatarUrl = if (call.request.headers[HttpHeaders.ContentType]?.contains("multipart/form-data") == true) {
-                var fileName = "avatar"
+                val contentLength = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                if (contentLength != null && contentLength > 5 * 1024 * 1024) {
+                    throw ApiException(HttpStatusCode.PayloadTooLarge, "FILE_TOO_LARGE", "File exceeds 5 MB limit")
+                }
+                var fileBytes: ByteArray? = null
+                var contentTypeReceived: String? = null
                 call.receiveMultipart().forEachPart { part ->
                     if (part is PartData.FileItem) {
-                        fileName = part.originalFileName ?: fileName
+                        contentTypeReceived = part.contentType?.toString()
+                        if (contentTypeReceived == null || !contentTypeReceived!!.startsWith("image/")) {
+                            part.dispose()
+                            throw ApiException(HttpStatusCode.UnsupportedMediaType, "INVALID_FILE_TYPE", "Only image files are allowed")
+                        }
+                        fileBytes = part.streamProvider().readBytes()
+                        if (fileBytes!!.size > 5 * 1024 * 1024) {
+                            part.dispose()
+                            throw ApiException(HttpStatusCode.PayloadTooLarge, "FILE_TOO_LARGE", "File exceeds 5 MB limit")
+                        }
                     }
                     part.dispose()
                 }
-                "/uploads/users/${user.id}/$fileName"
+                if (fileBytes == null) {
+                    throw ApiException(HttpStatusCode.BadRequest, "FILE_REQUIRED", "No file uploaded")
+                }
+                val ext = contentTypeReceived?.let {
+                    when {
+                        it.contains("png") -> "png"
+                        it.contains("jpeg") || it.contains("jpg") -> "jpg"
+                        it.contains("gif") -> "gif"
+                        it.contains("webp") -> "webp"
+                        else -> "png"
+                    }
+                } ?: "png"
+                val serverName = "${uuid()}.$ext"
+                saveAvatar(user.id, serverName, fileBytes)
+                val uploadsDir = System.getenv("UPLOADS_DIR")?.trimEnd('/') ?: "uploads"
+                "/$uploadsDir/users/${user.id}/$serverName"
             } else {
                 call.receive<AvatarRequest>().avatarUrl
             }
@@ -289,7 +322,7 @@ private fun ApplicationCall.requiredPath(name: String): String =
 private fun ApplicationCall.queryInt(name: String, default: Int): Int =
     request.queryParameters[name]?.toIntOrNull() ?: default
 
-private fun ApplicationCall.requireUser(store: ShopStore): UserRecord {
+private suspend fun ApplicationCall.requireUser(store: ShopStore): UserRecord {
     val header = request.headers[HttpHeaders.Authorization]
         ?: throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Authorization header is required")
     val token = header.removePrefix("Bearer").trim()
@@ -299,7 +332,7 @@ private fun ApplicationCall.requireUser(store: ShopStore): UserRecord {
     return store.userByAccessToken(token)
 }
 
-private fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
+private suspend fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
     val user = requireUser(store)
     // Роль admin берётся только из подтверждённого токена, а не из клиентского заголовка.
     if (!user.isAdmin) {
@@ -310,34 +343,73 @@ private fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
 
 private val webhookJson = Json { ignoreUnknownKeys = true }
 
-private val webhookSecret: String? = System.getenv("PAYMENT_WEBHOOK_SECRET")?.takeIf { it.isNotBlank() }
-private val appEnv: String = (System.getenv("APP_ENV") ?: "local").trim().lowercase()
+private fun webhookSecret(): String? = System.getenv("PAYMENT_WEBHOOK_SECRET")?.takeIf { it.isNotBlank() }
+    ?: System.getProperty("PAYMENT_WEBHOOK_SECRET")?.takeIf { it.isNotBlank() }
 
-// Callback платёжного шлюза подписывается HMAC-SHA256 от тела запроса.
-// В non-local окружении секрет обязателен — без него проверка не пропускается.
-// Только в local-режиме допускается пропуск для демонстрации.
+private val webhookMaxAgeSeconds = 300L
+
 private fun verifyWebhookSignature(call: ApplicationCall, body: String) {
-    val secret = webhookSecret
-    if (secret == null) {
-        if (appEnv != "local") {
-            throw ApiException(
-                HttpStatusCode.InternalServerError,
-                "WEBHOOK_NOT_CONFIGURED",
-                "PAYMENT_WEBHOOK_SECRET is required in non-local environment",
-            )
-        }
-        return
+    val secret = webhookSecret()
+        ?: throw ApiException(
+            HttpStatusCode.InternalServerError,
+            "WEBHOOK_NOT_CONFIGURED",
+            "PAYMENT_WEBHOOK_SECRET is required",
+        )
+    val timestamp = call.request.headers["X-Webhook-Timestamp"]?.toLongOrNull()
+        ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "X-Webhook-Timestamp is required")
+    val webhookId = call.request.headers["X-Webhook-Id"]
+        ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "X-Webhook-Id is required")
+    val now = Instant.now().epochSecond
+    if (kotlin.math.abs(now - timestamp) > webhookMaxAgeSeconds) {
+        throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "Webhook timestamp is too old")
     }
+    val signedPayload = "$timestamp:$webhookId:$body"
     val provided = call.request.headers["X-Webhook-Signature"]
         ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "Webhook signature is required")
-    val expected = hmacSha256Hex(secret, body)
+    val expected = hmacSha256Hex(secret, signedPayload)
     if (!MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), provided.trim().toByteArray(Charsets.UTF_8))) {
         throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "Webhook signature is invalid")
     }
+    if (!processedWebhookIds.add(webhookId)) {
+        throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
+    }
+    rejectExpiredWebhookIds()
 }
 
 private fun hmacSha256Hex(secret: String, body: String): String {
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
     return mac.doFinal(body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+}
+
+private val processedWebhookIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+private val maxWebhookIds = 10_000
+private val webhookCleanupTimer by lazy {
+    val interval = webhookMaxAgeSeconds * 1000
+    java.util.Timer("WebhookId-cleanup", true).apply {
+        scheduleAtFixedRate(
+            object : java.util.TimerTask() {
+                override fun run() {
+                    if (processedWebhookIds.size > maxWebhookIds) {
+                        processedWebhookIds.clear()
+                    }
+                }
+            },
+            interval,
+            interval,
+        )
+    }
+}
+
+private fun rejectExpiredWebhookIds() {
+    webhookCleanupTimer // trigger lazy init on first webhook
+}
+
+private fun saveAvatar(userId: String, fileName: String, data: ByteArray?) {
+    if (data == null) return
+    val baseDir = System.getenv("UPLOADS_DIR")?.let { java.nio.file.Path.of(it) }
+        ?: java.nio.file.Path.of("uploads")
+    val userDir = baseDir.resolve(userId)
+    java.nio.file.Files.createDirectories(userDir)
+    java.nio.file.Files.write(userDir.resolve(fileName), data)
 }

@@ -26,11 +26,13 @@ class PinLockoutTest {
     @BeforeTest
     fun setup() {
         System.setProperty("shopkmp.auth.backend", "local")
+        System.setProperty("shopkmp.test", "true")
     }
 
     @AfterTest
     fun cleanup() {
         System.clearProperty("shopkmp.auth.backend")
+        System.clearProperty("shopkmp.test")
     }
 
     @Test

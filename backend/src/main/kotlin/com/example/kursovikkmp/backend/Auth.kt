@@ -18,6 +18,8 @@ import java.time.Instant
 import java.util.Base64
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -57,7 +59,7 @@ internal class TokenService {
         return IssuedToken(access, refresh, accessTtlSeconds.toInt())
     }
 
-    fun userId(accessToken: String): String {
+    suspend fun userId(accessToken: String): String {
         val record = accessTokens[accessToken]
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
         if (record.expiresAt.isBefore(Instant.now())) {
@@ -67,7 +69,7 @@ internal class TokenService {
         return record.userId
     }
 
-    fun refresh(refreshToken: String): String {
+    suspend fun refresh(refreshToken: String): String {
         val record = refreshTokens.remove(refreshToken)
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_REFRESH_TOKEN", "Invalid refresh token")
         if (record.expiresAt.isBefore(Instant.now())) {
@@ -76,7 +78,7 @@ internal class TokenService {
         return record.userId
     }
 
-    fun logout(userId: String, refreshToken: String?) {
+    suspend fun logout(userId: String, refreshToken: String?) {
         if (refreshToken != null) {
             refreshTokens.remove(refreshToken)
         } else {
@@ -101,12 +103,7 @@ internal class KeycloakAuthBackend private constructor(
     private val jwksCache = HashMap<String, RSAPublicKey>()
     private var jwksExpiresAt: Instant = Instant.EPOCH
 
-    fun registerAndLogin(request: RegisterRequest, userId: String): TokenResponse {
-        createKeycloakUser(request, userId)
-        return login(LoginRequest(request.email, request.password), userId)
-    }
-
-    fun login(request: LoginRequest, fallbackUserId: String): TokenResponse {
+    suspend fun login(request: LoginRequest, fallbackUserId: String): TokenResponse {
         val payload = tokenRequest(
             mapOf(
                 "grant_type" to "password",
@@ -119,7 +116,7 @@ internal class KeycloakAuthBackend private constructor(
         return payload.toResponse(userId)
     }
 
-    fun refresh(refreshToken: String): TokenResponse {
+    suspend fun refresh(refreshToken: String): TokenResponse {
         val payload = tokenRequest(
             mapOf(
                 "grant_type" to "refresh_token",
@@ -132,7 +129,7 @@ internal class KeycloakAuthBackend private constructor(
         return payload.toResponse(userId)
     }
 
-    fun logout(refreshToken: String) {
+    suspend fun logout(refreshToken: String) {
         postForm(
             "$issuer/protocol/openid-connect/logout",
             mapOf(
@@ -143,7 +140,7 @@ internal class KeycloakAuthBackend private constructor(
         )
     }
 
-    fun tokenExchange(userId: String): TokenResponse {
+    suspend fun tokenExchange(userId: String): TokenResponse {
         val payload = tokenRequest(
             mapOf(
                 "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -155,11 +152,11 @@ internal class KeycloakAuthBackend private constructor(
         return payload.toResponse(userId)
     }
 
-    fun userId(accessToken: String): String {
+    suspend fun userId(accessToken: String): String {
         return principal(accessToken).userId
     }
 
-    fun principal(accessToken: String): AuthenticatedPrincipal {
+    suspend fun principal(accessToken: String): AuthenticatedPrincipal {
         verifyJwt(accessToken)
         val payload = decodeJwtJson(accessToken.split(".")[1])
         val userId = payload["sub"]?.jsonPrimitive?.content
@@ -174,7 +171,7 @@ internal class KeycloakAuthBackend private constructor(
         return AuthenticatedPrincipal(userId, email, fullName, roles)
     }
 
-    fun changePassword(userId: String, newPassword: String) {
+    suspend fun changePassword(userId: String, newPassword: String) {
         val token = adminAccessToken()
         val body = """{"type":"password","value":"${json(newPassword)}","temporary":false}"""
         val response = client.send(
@@ -187,6 +184,19 @@ internal class KeycloakAuthBackend private constructor(
         )
         if (response.statusCode() !in setOf(200, 204)) {
             throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", "Failed to change password: ${response.body()}")
+        }
+    }
+
+    suspend fun logoutAllSessions(userId: String) {
+        val token = adminAccessToken()
+        runCatching {
+            client.send(
+                HttpRequest.newBuilder(URI.create("$baseUrl/admin/realms/$realm/users/$userId/logout"))
+                    .header(HttpHeaders.Authorization, "Bearer $token")
+                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
         }
     }
 
@@ -203,7 +213,7 @@ internal class KeycloakAuthBackend private constructor(
         return roles
     }
 
-    private fun createKeycloakUser(request: RegisterRequest, userId: String) {
+    internal suspend fun createKeycloakUser(request: RegisterRequest, userId: String) {
         val token = adminAccessToken()
         val body = """
             {
@@ -230,12 +240,28 @@ internal class KeycloakAuthBackend private constructor(
                 .build(),
             HttpResponse.BodyHandlers.ofString(),
         )
-        if (response.statusCode() !in setOf(201, 409)) {
+        if (response.statusCode() == 409) {
+            throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+        }
+        if (response.statusCode() != 201) {
             throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", "Failed to create Keycloak user: ${response.body()}")
         }
     }
 
-    private fun adminAccessToken(): String {
+    internal suspend fun deleteKeycloakUser(userId: String) {
+        val token = adminAccessToken()
+        runCatching {
+            client.send(
+                HttpRequest.newBuilder(URI.create("$baseUrl/admin/realms/$realm/users/$userId"))
+                    .header(HttpHeaders.Authorization, "Bearer $token")
+                    .DELETE()
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        }
+    }
+
+    private suspend fun adminAccessToken(): String {
         val user = adminUser ?: throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_NOT_CONFIGURED", "KEYCLOAK_ADMIN is required")
         val password = adminPassword ?: throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_NOT_CONFIGURED", "KEYCLOAK_ADMIN_PASSWORD is required")
         val response = postForm(
@@ -251,7 +277,7 @@ internal class KeycloakAuthBackend private constructor(
             ?: throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", "Admin token is missing")
     }
 
-    private fun tokenRequest(params: Map<String, String>): KeycloakTokenPayload {
+    private suspend fun tokenRequest(params: Map<String, String>): KeycloakTokenPayload {
         val response = postForm("$issuer/protocol/openid-connect/token", params)
         val body = json.parseToJsonElement(response).jsonObject
         return KeycloakTokenPayload(
@@ -263,7 +289,7 @@ internal class KeycloakAuthBackend private constructor(
         )
     }
 
-    private fun postForm(url: String, params: Map<String, String>, expected: Set<Int> = setOf(200)): String {
+    private suspend fun postForm(url: String, params: Map<String, String>, expected: Set<Int> = setOf(200)): String = withContext(Dispatchers.IO) {
         val response = client.send(
             HttpRequest.newBuilder(URI.create(url))
                 .header(HttpHeaders.ContentType, "application/x-www-form-urlencoded")
@@ -274,10 +300,10 @@ internal class KeycloakAuthBackend private constructor(
         if (response.statusCode() !in expected) {
             throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", response.body())
         }
-        return response.body()
+        response.body()
     }
 
-    private fun verifyJwt(token: String) {
+    private suspend fun verifyJwt(token: String) {
         val parts = token.split(".")
         if (parts.size != 3) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid JWT")
@@ -290,6 +316,14 @@ internal class KeycloakAuthBackend private constructor(
         if (payload["iss"]?.jsonPrimitive?.content != issuer) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid issuer")
         }
+        val typ = header["typ"]?.jsonPrimitive?.content
+        if (typ != null && typ != "JWT" && typ != "at+jwt") {
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token type")
+        }
+        val nbfClaim = payload["nbf"]?.jsonPrimitive?.content?.toLongOrNull()
+        if (nbfClaim != null && Instant.ofEpochSecond(nbfClaim).isAfter(Instant.now())) {
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token not yet valid")
+        }
         val audValues = payload["aud"]?.let { aud ->
             when (aud) {
                 is kotlinx.serialization.json.JsonPrimitive -> listOf(aud.content)
@@ -299,9 +333,7 @@ internal class KeycloakAuthBackend private constructor(
         } ?: emptyList()
         val azpValue = payload["azp"]?.jsonPrimitive?.content
         if (clientId !in audValues && clientId != azpValue) {
-            if (audValues.isNotEmpty()) {
-                throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid audience")
-            }
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid audience")
         }
         val exp = payload["exp"]?.jsonPrimitive?.content?.toLongOrNull()
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token expiration is missing")
@@ -319,19 +351,29 @@ internal class KeycloakAuthBackend private constructor(
 
     // Публичные ключи JWKS кэшируются (TTL 1 час), чтобы не ходить в Keycloak на каждый запрос.
     // Кэш обновляется, если истёк TTL или запрошен неизвестный kid (ротация ключей).
-    private fun publicKey(kid: String?): RSAPublicKey = synchronized(jwksLock) {
-        val cached = kid?.let { jwksCache[it] } ?: jwksCache.values.firstOrNull()
-        if (cached != null && Instant.now().isBefore(jwksExpiresAt)) {
-            return@synchronized cached
+    private suspend fun publicKey(kid: String?): RSAPublicKey {
+        val (needsReload, cachedValue) = synchronized(jwksLock) {
+            val cached = kid?.let { jwksCache[it] } ?: jwksCache.values.firstOrNull()
+            if (cached != null && Instant.now().isBefore(jwksExpiresAt)) {
+                false to cached
+            } else {
+                true to null
+            }
         }
-        jwksCache.clear()
-        jwksCache.putAll(fetchJwks())
-        jwksExpiresAt = Instant.now().plusSeconds(3600)
-        (kid?.let { jwksCache[it] } ?: jwksCache.values.firstOrNull())
-            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "JWT key is missing")
+        if (!needsReload && cachedValue != null) {
+            return cachedValue
+        }
+        val keys = fetchJwks()
+        return synchronized(jwksLock) {
+            jwksCache.clear()
+            jwksCache.putAll(keys)
+            jwksExpiresAt = Instant.now().plusSeconds(3600)
+            (kid?.let { jwksCache[it] } ?: jwksCache.values.firstOrNull())
+                ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "JWT key is missing")
+        }
     }
 
-    private fun fetchJwks(): Map<String, RSAPublicKey> {
+    private suspend fun fetchJwks(): Map<String, RSAPublicKey> = withContext(Dispatchers.IO) {
         val response = client.send(
             HttpRequest.newBuilder(URI.create("$issuer/protocol/openid-connect/certs")).GET().build(),
             HttpResponse.BodyHandlers.ofString(),
@@ -342,7 +384,7 @@ internal class KeycloakAuthBackend private constructor(
         val keys = json.parseToJsonElement(response.body()).jsonObject["keys"]?.jsonArray
             ?.map { it.jsonObject }
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "JWT key is missing")
-        return keys.associate { key ->
+        keys.associate { key ->
             val kid = key["kid"]?.jsonPrimitive?.content ?: ""
             val modulus = BigInteger(1, Base64.getUrlDecoder().decode(key["n"]!!.jsonPrimitive.content))
             val exponent = BigInteger(1, Base64.getUrlDecoder().decode(key["e"]!!.jsonPrimitive.content))

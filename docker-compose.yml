@@ -11,22 +11,24 @@ services:
       APP_ENV: local
       PUBLIC_BASE_URL: http://127.0.0.1:8080
       POSTGRES_HOST: postgres
-      POSTGRES_DB: shopkmp
-      POSTGRES_USER: shopkmp
-      POSTGRES_PASSWORD: shopkmp_secret
+      POSTGRES_DB: ${POSTGRES_DB:-shopkmp}
+      POSTGRES_USER: ${POSTGRES_USER:-shopkmp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shopkmp_secret}
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_REALM: shopkmp
       KEYCLOAK_CLIENT_ID: shopkmp-backend
-      KEYCLOAK_CLIENT_SECRET: shopkmp_backend_secret
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: admin_secret
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-shopkmp_backend_secret}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin_secret}
       OPENSEARCH_URL: http://opensearch:9200
       ACCESS_LOG_PATH: /var/log/shopkmp/shopkmp.access.log
-      PAYMENT_WEBHOOK_SECRET: shopkmp_webhook_secret_2026
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-shopkmp_webhook_secret_2026}
       ADMIN_EMAILS: admin@shopkmp.local
+      UPLOADS_DIR: /var/uploads/shopkmp
     volumes:
       # Ktor backend пишет JSON access-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
       - app_logs:/var/log/shopkmp
+      - uploads_data:/var/uploads/shopkmp
     depends_on:
       postgres:
         condition: service_healthy
@@ -45,8 +47,8 @@ services:
       - "5432:5432"
     environment:
       POSTGRES_DB: shopkmp
-      POSTGRES_USER: shopkmp
-      POSTGRES_PASSWORD: shopkmp_secret
+      POSTGRES_USER: ${POSTGRES_USER:-shopkmp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shopkmp_secret}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -64,7 +66,7 @@ services:
     environment:
       POSTGRES_DB: keycloak
       POSTGRES_USER: keycloak
-      POSTGRES_PASSWORD: keycloak_secret
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_secret}
     volumes:
       - keycloak_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -86,12 +88,12 @@ services:
     ports:
       - "8180:8080"
     environment:
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: admin_secret
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin_secret}
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
       KC_DB_USERNAME: keycloak
-      KC_DB_PASSWORD: keycloak_secret
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_secret}
       KC_HEALTH_ENABLED: "true"
       KC_METRICS_ENABLED: "true"
       KC_HTTP_ENABLED: "true"
@@ -183,3 +185,4 @@ volumes:
   keycloak_postgres_data:
   opensearch_data:
   app_logs:
+  uploads_data:
