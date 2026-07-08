@@ -398,7 +398,8 @@ private val webhookCleanupTimer by lazy {
                     val cutoff = Instant.now().epochSecond - webhookMaxAgeSeconds
                     processedWebhookIds.entries.removeIf { (_, ts) -> ts < cutoff }
                     if (processedWebhookIds.size > maxWebhookIds) {
-                        processedWebhookIds.clear()
+                        val oldest = processedWebhookIds.entries.sortedBy { it.value }.take(processedWebhookIds.size - maxWebhookIds / 2)
+                        oldest.forEach { processedWebhookIds.remove(it.key) }
                     }
                 }
             },

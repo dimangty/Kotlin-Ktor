@@ -25,6 +25,8 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
+import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.transactions.transaction
 import java.awt.Color
 import java.awt.Font
 import java.awt.GradientPaint
@@ -110,6 +112,11 @@ fun Application.module() {
         get("/images/products/{name}") {
             val name = call.parameters["name"] ?: ""
             if (name.contains("..") || name.contains("/") || name.contains("\\")) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+            val exists = transaction { ProductImagesTable.selectAll().where { ProductImagesTable.url eq name }.any() }
+            if (!exists) {
                 call.respond(HttpStatusCode.NotFound)
                 return@get
             }

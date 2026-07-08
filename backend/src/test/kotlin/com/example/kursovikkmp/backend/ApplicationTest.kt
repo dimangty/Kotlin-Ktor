@@ -67,6 +67,14 @@ class ApplicationTest {
     }
 
     @Test
+    fun unknownProductImageReturns404() = testApplication {
+        application { module() }
+
+        val nonexistent = client.get("/images/products/nonexistent-product.png")
+        assertEquals(HttpStatusCode.NotFound, nonexistent.status)
+    }
+
+    @Test
     fun userCanRegisterUsePinCreateOrderAndConfirmPayment() = testApplication {
         application { module() }
 
