@@ -129,8 +129,7 @@ internal fun Route.userRoutes(store: ShopStore) {
                 } ?: "png"
                 val serverName = "${uuid()}.$ext"
                 saveAvatar(user.id, serverName, fileBytes)
-                val uploadsDir = System.getenv("UPLOADS_DIR")?.trimEnd('/') ?: "uploads"
-                "/$uploadsDir/users/${user.id}/$serverName"
+                "/uploads/users/${user.id}/$serverName"
             } else {
                 call.receive<AvatarRequest>().avatarUrl
             }
@@ -297,8 +296,13 @@ internal fun Route.paymentRoutes(store: ShopStore) {
         }
         post("/webhook") {
             val body = call.receiveText()
-            verifyWebhookSignature(call, body)
-            store.paymentWebhook(webhookJson.decodeFromString(body))
+            val webhookId = verifyWebhookSignature(call, body)
+            try {
+                store.paymentWebhook(webhookJson.decodeFromString(body))
+            } catch (e: Exception) {
+                processedWebhookIds.remove(webhookId)
+                throw e
+            }
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
         post("/{id}/refund") {
@@ -348,7 +352,7 @@ private fun webhookSecret(): String? = System.getenv("PAYMENT_WEBHOOK_SECRET")?.
 
 private val webhookMaxAgeSeconds = 300L
 
-private fun verifyWebhookSignature(call: ApplicationCall, body: String) {
+private fun verifyWebhookSignature(call: ApplicationCall, body: String): String {
     val secret = webhookSecret()
         ?: throw ApiException(
             HttpStatusCode.InternalServerError,
@@ -370,10 +374,11 @@ private fun verifyWebhookSignature(call: ApplicationCall, body: String) {
     if (!MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), provided.trim().toByteArray(Charsets.UTF_8))) {
         throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "Webhook signature is invalid")
     }
-    if (!processedWebhookIds.add(webhookId)) {
+    if (processedWebhookIds.putIfAbsent(webhookId, now) != null) {
         throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
     }
     rejectExpiredWebhookIds()
+    return webhookId
 }
 
 private fun hmacSha256Hex(secret: String, body: String): String {
@@ -382,7 +387,7 @@ private fun hmacSha256Hex(secret: String, body: String): String {
     return mac.doFinal(body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }
 
-private val processedWebhookIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+private val processedWebhookIds = java.util.concurrent.ConcurrentHashMap<String, Long>()
 private val maxWebhookIds = 10_000
 private val webhookCleanupTimer by lazy {
     val interval = webhookMaxAgeSeconds * 1000
@@ -390,6 +395,8 @@ private val webhookCleanupTimer by lazy {
         scheduleAtFixedRate(
             object : java.util.TimerTask() {
                 override fun run() {
+                    val cutoff = Instant.now().epochSecond - webhookMaxAgeSeconds
+                    processedWebhookIds.entries.removeIf { (_, ts) -> ts < cutoff }
                     if (processedWebhookIds.size > maxWebhookIds) {
                         processedWebhookIds.clear()
                     }
@@ -402,14 +409,14 @@ private val webhookCleanupTimer by lazy {
 }
 
 private fun rejectExpiredWebhookIds() {
-    webhookCleanupTimer // trigger lazy init on first webhook
+    webhookCleanupTimer
 }
 
 private fun saveAvatar(userId: String, fileName: String, data: ByteArray?) {
     if (data == null) return
     val baseDir = System.getenv("UPLOADS_DIR")?.let { java.nio.file.Path.of(it) }
         ?: java.nio.file.Path.of("uploads")
-    val userDir = baseDir.resolve(userId)
+    val userDir = baseDir.resolve("users").resolve(userId)
     java.nio.file.Files.createDirectories(userDir)
     java.nio.file.Files.write(userDir.resolve(fileName), data)
 }

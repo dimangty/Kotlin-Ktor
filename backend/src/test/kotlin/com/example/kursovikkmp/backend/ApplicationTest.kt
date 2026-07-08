@@ -5,6 +5,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -283,6 +284,264 @@ class ApplicationTest {
             System.clearProperty("PAYMENT_WEBHOOK_SECRET")
         }
         System.clearProperty("shopkmp.admin.emails")
+    }
+
+    @Test
+    fun repeatedConfirmReturns409() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"rc@example.com","password":"S3cret!pass","fullName":"Test User","phone":"+79130000210"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val address = client.postJson(
+            "/api/v1/addresses",
+            """{"city":"Kazan","street":"Baumana","house":"1","apartment":"1"}""",
+            accessToken,
+        )
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", accessToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+
+        val first = client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.OK, first.status)
+        assertEquals("AUTHORIZED", first.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val second = client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.Conflict, second.status)
+        assertEquals("INVALID_PAYMENT_STATUS", second.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun refundNonExistentPaymentReturns404() = testApplication {
+        System.setProperty("shopkmp.admin.emails", "admin404@example.com")
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"admin404@example.com","password":"S3cret!pass","fullName":"Admin","phone":"+79130000211"}""",
+        )
+        val adminToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(adminToken)
+
+        val nonExistentId = "11111111-1111-1111-1111-111111111111"
+        val refund = client.post("/api/v1/payments/$nonExistentId/refund") { bearerAuth(adminToken) }
+        assertEquals(HttpStatusCode.NotFound, refund.status)
+        assertEquals("PAYMENT_NOT_FOUND", refund.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        System.clearProperty("shopkmp.admin.emails")
+    }
+
+    @Test
+    fun refundPendingPaymentReturns409() = testApplication {
+        System.setProperty("shopkmp.admin.emails", "admin409@example.com")
+        application { module() }
+        val adminRegister = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"admin409@example.com","password":"S3cret!pass","fullName":"Admin","phone":"+79130000212"}""",
+        )
+        val adminToken = adminRegister.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(adminToken)
+
+        val userRegister = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"user409@example.com","password":"S3cret!pass","fullName":"User","phone":"+79130000213"}""",
+        )
+        val userToken = userRegister.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(userToken)
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tver","house":"1","apartment":"1"}""", userToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", userToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", userToken)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+
+        val refund = client.post("/api/v1/payments/$paymentId/refund") { bearerAuth(adminToken) }
+        assertEquals(HttpStatusCode.Conflict, refund.status)
+        assertEquals("INVALID_PAYMENT_STATUS", refund.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        System.clearProperty("shopkmp.admin.emails")
+    }
+
+    @Test
+    fun webhookOnPendingPaymentReturns409() = testApplication {
+        System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
+        try {
+            application { module() }
+            val register = client.postJson(
+                "/api/v1/auth/register",
+                """{"email":"whp@example.com","password":"S3cret!pass","fullName":"Test","phone":"+79130000214"}""",
+            )
+            val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+            assertNotNull(accessToken)
+
+            val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tver","house":"1","apartment":"1"}""", accessToken)
+            val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            assertNotNull(addressId)
+
+            client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", accessToken)
+            val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+            val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+            assertNotNull(paymentId)
+            // No confirm — payment is PENDING
+
+            val body = """{"paymentId":"$paymentId","status":"CAPTURED","transactionId":"tx-whp"}"""
+            val timestamp = Instant.now().epochSecond
+            val webhookId = "wh-pending-test"
+            val signedPayload = "$timestamp:$webhookId:$body"
+            val signature = hmacHex("test_webhook_secret", signedPayload)
+
+            val pending = client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", webhookId)
+                header("X-Webhook-Signature", signature)
+                setBody(body)
+            }
+            assertEquals(HttpStatusCode.Conflict, pending.status)
+            assertEquals("INVALID_PAYMENT_STATUS", pending.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        } finally {
+            System.clearProperty("PAYMENT_WEBHOOK_SECRET")
+        }
+    }
+
+    @Test
+    fun webhookRetryAfterNonExistentPaymentSucceeds() = testApplication {
+        System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
+        try {
+            application { module() }
+            val nonExistentId = "22222222-2222-2222-2222-222222222222"
+            val body = """{"paymentId":"$nonExistentId","status":"CAPTURED","transactionId":"tx-retry"}"""
+            val timestamp = Instant.now().epochSecond
+            val webhookId = "wh-retry-test"
+            val signedPayload = "$timestamp:$webhookId:$body"
+            val signature = hmacHex("test_webhook_secret", signedPayload)
+
+            // First attempt — payment not found → 404
+            val first = client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", webhookId)
+                header("X-Webhook-Signature", signature)
+                setBody(body)
+            }
+            assertEquals(HttpStatusCode.NotFound, first.status)
+            assertEquals("PAYMENT_NOT_FOUND", first.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+
+            // Second attempt with same webhookId should NOT return 409 ALREADY_PROCESSED
+            // (nonce was removed on failure)
+            val second = client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", webhookId)
+                header("X-Webhook-Signature", signature)
+                setBody(body)
+            }
+            assertEquals(HttpStatusCode.NotFound, second.status)
+            assertEquals("PAYMENT_NOT_FOUND", second.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+        } finally {
+            System.clearProperty("PAYMENT_WEBHOOK_SECRET")
+        }
+    }
+
+    @Test
+    fun updateProfileRejectsInvalidPhone() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"phoneuser@example.com","password":"S3cret!pass","fullName":"Phone User","phone":"+79130000215"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val badPut = client.put("/api/v1/users/me") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            setBody("""{"fullName":"Phone User","phone":"not-a-phone"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, badPut.status)
+        assertEquals("VALIDATION_ERROR", badPut.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun avatarUploadReturnsWorkingUrl() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"av@example.com","password":"S3cret!pass","fullName":"Avatar User","phone":"+79130000300"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90.toByte(), 0x77, 0x53,
+            0xDE.toByte(), 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+            0x54, 0x08, 0xD7.toByte(), 0x63, 0xF8.toByte(), 0xCF.toByte(),
+            0xC0.toByte(), 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x6F,
+            0x9D.toByte(), 0x4A, 0x57, 0x00, 0x00, 0x00, 0x00, 0x49,
+            0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte(),
+        )
+
+        val boundary = "testBoundary123"
+        val body = buildMultipartBody(boundary, "file", "avatar.png", "image/png", pngBytes)
+        val uploadResp = client.put("/api/v1/users/me/avatar") {
+            bearerAuth(accessToken)
+            contentType(ContentType.parse("multipart/form-data; boundary=$boundary"))
+            setBody(body)
+        }
+        assertEquals(HttpStatusCode.OK, uploadResp.status)
+        val avatarUrl = uploadResp.bodyJson().jsonObject["avatarUrl"]?.jsonPrimitive?.content
+        assertNotNull(avatarUrl)
+        assertTrue(avatarUrl.startsWith("/uploads/users/"))
+        assertTrue(avatarUrl.endsWith(".png"))
+
+        val fetch = client.get(avatarUrl)
+        assertEquals(HttpStatusCode.OK, fetch.status)
+        assertTrue(fetch.headers[HttpHeaders.ContentType]?.contains("image/png") == true)
+    }
+
+    @Test
+    fun avatarUploadRejectsLargeFile() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avbig@example.com","password":"S3cret!pass","fullName":"Big Avatar","phone":"+79130000301"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val largeBytes = ByteArray(6 * 1024 * 1024) { 0 }
+        val boundary = "testBoundary456"
+        val body = buildMultipartBody(boundary, "file", "large.png", "image/png", largeBytes)
+        val uploadResp = client.put("/api/v1/users/me/avatar") {
+            bearerAuth(accessToken)
+            contentType(ContentType.parse("multipart/form-data; boundary=$boundary"))
+            setBody(body)
+        }
+        assertEquals(HttpStatusCode.PayloadTooLarge, uploadResp.status)
+    }
+
+    private fun buildMultipartBody(boundary: String, fieldName: String, fileName: String, contentType: String, data: ByteArray): ByteArray {
+        val sb = StringBuilder()
+        sb.append("--$boundary\r\n")
+        sb.append("Content-Disposition: form-data; name=\"$fieldName\"; filename=\"$fileName\"\r\n")
+        sb.append("Content-Type: $contentType\r\n\r\n")
+        val header = sb.toString().toByteArray(Charsets.UTF_8)
+        val footer = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val result = ByteArray(header.size + data.size + footer.size)
+        header.copyInto(result)
+        data.copyInto(result, header.size)
+        footer.copyInto(result, header.size + data.size)
+        return result
     }
 
     private suspend fun io.ktor.client.HttpClient.postJson(

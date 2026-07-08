@@ -8,3 +8,5 @@ local.properties
 *.xcuserstate
 xcuserdata/
 .env
+uploads/
+**/uploads/

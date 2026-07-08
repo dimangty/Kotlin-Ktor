@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: shopkmp-app
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       APP_NAME: ShopKMP
       APP_ENV: local
@@ -44,7 +44,7 @@ services:
     image: postgres:16-alpine
     container_name: shopkmp-postgres
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_DB: shopkmp
       POSTGRES_USER: ${POSTGRES_USER:-shopkmp}
@@ -86,7 +86,7 @@ services:
       - --import-realm
       - --features=token-exchange
     ports:
-      - "8180:8080"
+      - "127.0.0.1:8180:8080"
     environment:
       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin_secret}
@@ -117,8 +117,8 @@ services:
     image: opensearchproject/opensearch:2.11.1
     container_name: shopkmp-opensearch
     ports:
-      - "9200:9200"
-      - "9600:9600"
+      - "127.0.0.1:9200:9200"
+      - "127.0.0.1:9600:9600"
     environment:
       cluster.name: shopkmp-cluster
       node.name: shopkmp-opensearch-node
@@ -149,7 +149,7 @@ services:
     image: opensearchproject/opensearch-dashboards:2.11.1
     container_name: shopkmp-opensearch-dashboards
     ports:
-      - "5601:5601"
+      - "127.0.0.1:5601:5601"
     environment:
       OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
       DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"

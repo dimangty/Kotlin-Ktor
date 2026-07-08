@@ -61,11 +61,12 @@ fun Application.module() {
     }
     install(CallLogging)
     install(CORS) {
+        val corsAllowAll = System.getenv("CORS_ALLOW_ALL")?.equals("true", ignoreCase = true) == true
         val allowedOrigins = System.getenv("ALLOWED_ORIGINS")?.takeIf { it.isNotBlank() }
-        if (allowedOrigins != null) {
-            allowedOrigins.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { allowHost(it) }
-        } else {
+        if (corsAllowAll) {
             anyHost()
+        } else if (allowedOrigins != null) {
+            allowedOrigins.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { allowHost(it) }
         }
         allowHeader(HttpHeaders.Authorization)
         allowHeader(HttpHeaders.ContentType)
@@ -107,7 +108,12 @@ fun Application.module() {
             call.respond(mapOf("status" to "UP", "service" to "ShopKMP backend", "time" to now()))
         }
         get("/images/products/{name}") {
-            call.respondBytes(MockImages.productPng, ContentType.Image.PNG)
+            val name = call.parameters["name"] ?: ""
+            if (name.contains("..") || name.contains("/") || name.contains("\\")) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+            call.respondBytes(MockImages.productPng(name), ContentType.Image.PNG)
         }
         get("/uploads/{path...}") {
             val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
@@ -210,14 +216,12 @@ internal suspend fun ApplicationCall.respondWithStatus(status: HttpStatusCode, m
 
 internal fun uuid(): String = UUID.randomUUID().toString()
 
-internal fun now(): String = Instant.now().toString()
+internal fun now(): String = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
 
 internal fun json(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
 
 private object MockImages {
-    // L10: Статичный PNG как fallback, если java.awt недоступен (slim JRE без fontconfig).
-    // Минимальный 1x1 серый пиксель PNG.
     private val fallbackPng = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
         0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -230,29 +234,36 @@ private object MockImages {
         0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte(),
     )
 
-    val productPng: ByteArray by lazy {
-        runCatching { generateProductPng() }.getOrElse {
-            System.err.println("java.awt image generation failed, using fallback PNG: ${it.message}")
-            fallbackPng
-        }
-    }
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
-    private fun generateProductPng(): ByteArray {
+    fun productPng(name: String): ByteArray =
+        cache.computeIfAbsent(name) {
+            runCatching { generateProductPng(it) }.getOrElse { e ->
+                System.err.println("java.awt image generation failed, using fallback PNG: ${e.message}")
+                fallbackPng
+            }
+        }
+
+    private fun generateProductPng(name: String): ByteArray {
+        val hue = (name.hashCode().and(0x7FFFFFFF).toFloat() / Int.MAX_VALUE.toFloat() * 0.66f) % 1f
+        val color1 = Color.getHSBColor(hue, 0.12f, 0.95f)
+        val color2 = Color.getHSBColor(hue, 0.20f, 0.82f)
+        val accent = Color.getHSBColor(hue, 0.55f, 0.35f)
         val image = BufferedImage(640, 480, BufferedImage.TYPE_INT_RGB)
         val graphics = image.createGraphics()
         try {
             graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            graphics.paint = GradientPaint(0f, 0f, Color(0xF4F7FA), 640f, 480f, Color(0xDDE7F0))
+            graphics.paint = GradientPaint(0f, 0f, color1, 640f, 480f, color2)
             graphics.fillRect(0, 0, 640, 480)
-            graphics.color = Color(0x2F6F73)
+            graphics.color = accent
             graphics.fillRoundRect(96, 84, 448, 312, 36, 36)
-            graphics.color = Color(0xE9F5F2)
-            graphics.fillOval(230, 122, 180, 180)
-            graphics.color = Color(0x19464A)
+            val textColor = if (hue < 0.5f) color2.darker() else color1.darker()
+            graphics.color = textColor
             graphics.font = Font(Font.SANS_SERIF, Font.BOLD, 42)
-            graphics.drawString("ShopKMP", 218, 356)
+            val displayName = name.substringBeforeLast('.').take(20)
+            graphics.drawString(displayName, 180, 356)
             graphics.font = Font(Font.SANS_SERIF, Font.PLAIN, 24)
-            graphics.drawString("mock product image", 210, 390)
+            graphics.drawString("ShopKMP", 260, 390)
         } finally {
             graphics.dispose()
         }

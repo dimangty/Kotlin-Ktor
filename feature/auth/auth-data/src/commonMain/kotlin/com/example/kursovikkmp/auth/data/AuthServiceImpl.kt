@@ -34,7 +34,10 @@ class AuthServiceImpl(
         return when (val response = authApi.getSession(backendSession.deviceId)) {
             is RemoteResult.Success -> {
                 if (response.data.device.pinEnabled) {
-                    backendSession.markPinConfigured(backendSession.currentDeviceName())
+                    backendSession.markPinConfigured(
+                        backendSession.currentDeviceName()
+                            .ifBlank { "Device ${backendSession.deviceId.take(8)}" }
+                    )
                 } else {
                     backendSession.clearPin()
                 }
@@ -74,6 +77,7 @@ class AuthServiceImpl(
 
     override suspend fun createPin(pin: String): Result<Unit> {
         val deviceName = backendSession.currentDeviceName()
+            .ifBlank { "Device ${backendSession.deviceId.take(8)}" }
         return when (
             authApi.createPin(
                 PinSetRequest(

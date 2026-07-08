@@ -69,7 +69,7 @@ class BackendSession(
         const val KEY_PIN_CONFIGURED = "backend_pin_configured"
         const val KEY_DEVICE_NAME = "backend_device_name"
         const val KEY_DEVICE_LAST_USED = "backend_device_last_used"
-        const val DEFAULT_DEVICE_NAME = "Текущее устройство"
+        const val DEFAULT_DEVICE_NAME = ""
     }
 }
 

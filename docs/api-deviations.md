@@ -61,6 +61,12 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 - Keycloak client secret in `docker/keycloak/realm-export.json` (line 15: `"secret": "shopkmp_backend_secret"`) and admin password attribute (line 102: `"value": "admin_secret"`) are hardcoded. For production, rotate post-import via Keycloak Admin Console (`Clients → shopkmp-backend → Credentials → Regenerate Secret`) and update `.env` `KEYCLOAK_CLIENT_SECRET`.
 
+## Search
+
+| Endpoint | Contract | Implementation | Reason |
+|---|---|---|---|
+| `GET /products/search` | Full-text search via OpenSearch index | `LIKE '%q%'` on `name`/`description` in PostgreSQL | MVP-acceptable; OpenSearch is used for access logs only; full OpenSearch search integration is beyond the current demo scope |
+
 ## Notes
 
 - README cannot be modified per project constraints; this document serves as the official deviations log.

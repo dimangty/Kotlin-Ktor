@@ -17,8 +17,15 @@ RUN ./gradlew :backend:installDist --no-daemon
 
 FROM eclipse-temurin:17-jre-alpine
 
+RUN adduser -D -u 10001 app && \
+    mkdir -p /var/log/shopkmp /var/uploads/shopkmp && \
+    chown -R app:app /var/log/shopkmp /var/uploads/shopkmp
+
 WORKDIR /app
 COPY --from=builder /workspace/backend/build/install/backend /app
+RUN chown -R app:app /app
+
+USER app
 
 EXPOSE 8080
 

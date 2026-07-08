@@ -16,6 +16,9 @@ internal object UsersTable : Table("users") {
     val isAdmin = bool("is_admin").default(false)
     val createdAt = varchar("created_at", 64).default("")
     override val primaryKey = PrimaryKey(id)
+    init {
+        uniqueIndex("users_email_idx", email)
+    }
 }
 
 internal object CategoriesTable : Table("categories") {

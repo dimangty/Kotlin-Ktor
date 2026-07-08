@@ -54,26 +54,41 @@ internal class ShopStore {
                         it[UsersTable.createdAt] = now()
                     }
                 }
+            } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                runCatching { kc.deleteKeycloakUser(userId) }
+                throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
             } catch (e: Exception) {
                 runCatching { kc.deleteKeycloakUser(userId) }
                 throw e
             }
-            kc.login(LoginRequest(request.email, request.password), userId)
-        } else {
-            val userId = transaction {
-                val newUserId = uuid()
-                UsersTable.insert {
-                    it[UsersTable.id] = uuidFrom(newUserId)
-                    it[UsersTable.email] = email
-                    it[UsersTable.passwordHash] = Passwords.hash(request.password)
-                    it[UsersTable.fullName] = request.fullName.trim()
-                    it[UsersTable.phone] = request.phone.trim()
-                    it[UsersTable.avatarUrl] = null
-                    it[UsersTable.defaultAddressId] = null
-                    it[UsersTable.isAdmin] = isAdminEmail(email)
-                    it[UsersTable.createdAt] = now()
+            try {
+                kc.login(LoginRequest(request.email, request.password), userId)
+            } catch (e: Exception) {
+                runCatching { kc.deleteKeycloakUser(userId) }
+                transaction {
+                    UsersTable.deleteWhere { UsersTable.id eq uuidFrom(userId) }
                 }
-                newUserId
+                throw e
+            }
+        } else {
+            val userId = try {
+                transaction {
+                    val newUserId = uuid()
+                    UsersTable.insert {
+                        it[UsersTable.id] = uuidFrom(newUserId)
+                        it[UsersTable.email] = email
+                        it[UsersTable.passwordHash] = Passwords.hash(request.password)
+                        it[UsersTable.fullName] = request.fullName.trim()
+                        it[UsersTable.phone] = request.phone.trim()
+                        it[UsersTable.avatarUrl] = null
+                        it[UsersTable.defaultAddressId] = null
+                        it[UsersTable.isAdmin] = isAdminEmail(email)
+                        it[UsersTable.createdAt] = now()
+                    }
+                    newUserId
+                }
+            } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
             }
             sessions.issue(userId).toResponse(userId)
         }
@@ -183,6 +198,10 @@ internal class ShopStore {
         if (request.email != null) {
             throw ApiException(HttpStatusCode.BadRequest, "EMAIL_CHANGE_NOT_ALLOWED", "Email cannot be changed here")
         }
+        validatePhone(request.phone)
+        if (request.fullName.trim().isEmpty() || request.fullName.trim().length > 255) {
+            throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Full name must be 1-255 characters")
+        }
         transaction {
             val current = requireUser(userId)
             request.defaultAddressId?.let { addressId ->
@@ -284,7 +303,7 @@ internal class ShopStore {
                         DevicePinsTable.deleteWhere { DevicePinsTable.id eq uuidFrom(rec.id) }
                         errorToThrow = ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "PIN has been removed")
                     } else {
-                        val lockedUntil = Instant.now().plusSeconds(300).toString()
+                        val lockedUntil = Instant.now().plusSeconds(300).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
                         DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(rec.id) }) {
                             it[DevicePinsTable.failedAttempts] = 0
                             it[DevicePinsTable.lockCount] = lockCount
@@ -444,10 +463,10 @@ internal class ShopStore {
                 }
             }
             if (priceMin != null) {
-                base = base.andWhere { ProductsTable.price greaterEq priceMin }
+                base = base.andWhere { coalesce(ProductsTable.discountPrice, ProductsTable.price) greaterEq priceMin }
             }
             if (priceMax != null) {
-                base = base.andWhere { ProductsTable.price lessEq priceMax }
+                base = base.andWhere { coalesce(ProductsTable.discountPrice, ProductsTable.price) lessEq priceMax }
             }
             val totalItems = base.count()
             val rows = base.orderBy(ProductsTable.rating to SortOrder.DESC)
@@ -659,8 +678,8 @@ internal class ShopStore {
             }
             val totalItems = query.count()
             val sorted = query.orderBy(OrdersTable.createdAt to SortOrder.DESC)
-            val items = sorted.limit(safeSize).offset((safePage * safeSize).toLong())
-                .map { it.toOrderDto() }
+            val rows = sorted.limit(safeSize).offset((safePage * safeSize).toLong()).toList()
+            val items = rows.toOrderDtos()
             val totalPages = if (totalItems == 0L) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
             PageResponse(items, safePage, safeSize, totalPages, totalItems.toInt())
         }
@@ -804,10 +823,14 @@ internal class ShopStore {
 
     suspend fun confirmPayment(userId: String, paymentId: String): PaymentConfirmResponse = withContext(Dispatchers.IO) {
         transaction {
-            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.singleOrNull()
+            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.forUpdate().singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
             if (row[PaymentsTable.userId].toString() != userId) {
                 throw ApiException(HttpStatusCode.Forbidden, "PAYMENT_FORBIDDEN", "Payment belongs to another user")
+            }
+            val currentStatus = PaymentStatus.valueOf(row[PaymentsTable.status])
+            if (currentStatus != PaymentStatus.PENDING) {
+                throw ApiException(HttpStatusCode.Conflict, "INVALID_PAYMENT_STATUS", "Payment must be in PENDING status")
             }
             val method = PaymentMethod.valueOf(row[PaymentsTable.method])
             val transactionId = if (method == PaymentMethod.ON_DELIVERY) "cash-${uuid()}" else "pay-${uuid()}"
@@ -825,8 +848,12 @@ internal class ShopStore {
 
     suspend fun paymentWebhook(request: PaymentWebhookRequest) = withContext(Dispatchers.IO) {
         transaction {
-            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(request.paymentId) }.singleOrNull()
+            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(request.paymentId) }.forUpdate().singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
+            val currentStatus = PaymentStatus.valueOf(row[PaymentsTable.status])
+            if (currentStatus != PaymentStatus.AUTHORIZED) {
+                throw ApiException(HttpStatusCode.Conflict, "INVALID_PAYMENT_STATUS", "Payment must be in AUTHORIZED status for webhook")
+            }
             val nextStatus = when (request.status) {
                 PaymentWebhookStatus.CAPTURED -> PaymentStatus.CAPTURED
                 PaymentWebhookStatus.FAILED -> PaymentStatus.FAILED
@@ -845,6 +872,12 @@ internal class ShopStore {
 
     suspend fun refundPayment(paymentId: String): PaymentDto = withContext(Dispatchers.IO) {
         transaction {
+            val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.forUpdate().singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
+            val currentStatus = PaymentStatus.valueOf(row[PaymentsTable.status])
+            if (currentStatus != PaymentStatus.CAPTURED && currentStatus != PaymentStatus.AUTHORIZED) {
+                throw ApiException(HttpStatusCode.Conflict, "INVALID_PAYMENT_STATUS", "Payment cannot be refunded in current status")
+            }
             PaymentsTable.update({ PaymentsTable.id eq uuidFrom(paymentId) }) {
                 it[PaymentsTable.status] = PaymentStatus.REFUNDED.name
             }
@@ -860,13 +893,16 @@ internal class ShopStore {
             val query = ReviewsTable.selectAll().where { ReviewsTable.productId eq uuidFrom(productId) }
             val totalItems = query.count()
             val sorted = query.orderBy(ReviewsTable.createdAt to SortOrder.DESC)
-                .limit(safeSize).offset((safePage * safeSize).toLong())
+                .limit(safeSize).offset((safePage * safeSize).toLong()).toList()
+            val userIds = sorted.map { it[ReviewsTable.userId] }.distinct()
+            val userNames = UsersTable.selectAll()
+                .where { UsersTable.id inList userIds }
+                .associate { it[UsersTable.id] to it[UsersTable.fullName] }
             val items = sorted.map { row ->
-                val userRow = UsersTable.selectAll().where { UsersTable.id eq row[ReviewsTable.userId] }.single()
                 ReviewDto(
                     id = row[ReviewsTable.id].toString(),
                     userId = row[ReviewsTable.userId].toString(),
-                    authorName = userRow[UsersTable.fullName],
+                    authorName = userNames[row[ReviewsTable.userId]] ?: "Unknown",
                     productId = productId,
                     rating = row[ReviewsTable.rating],
                     text = row[ReviewsTable.text],
@@ -955,20 +991,30 @@ internal class ShopStore {
 
     private fun buildCart(userId: String): CartDto {
         return transaction {
-            val items = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.map { row ->
-                val productId = row[CartItemsTable.productId].toString()
-                val product = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull()
+            val cartRows = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.toList()
+            val productIds = cartRows.map { it[CartItemsTable.productId] }
+            val productsById = ProductsTable.selectAll()
+                .where { ProductsTable.id inList productIds }
+                .associateBy { it[ProductsTable.id] }
+            val imagesByProduct = ProductImagesTable.selectAll()
+                .where { ProductImagesTable.productId inList productIds }
+                .orderBy(ProductImagesTable.sortOrder to SortOrder.ASC)
+                .groupBy { it[ProductImagesTable.productId] }
+                .mapValues { (_, rows) -> rows.map { productImageUrl(it[ProductImagesTable.url]) } }
+            val items = cartRows.map { row ->
+                val productId = row[CartItemsTable.productId]
+                val product = productsById[productId]
                 if (product != null && product[ProductsTable.isActive]) {
-                    val pr = product.toProductRecord()
-                    CartItemDto(productId, pr.name, row[CartItemsTable.quantity], pr.salePrice(), pr.imageUrls.firstOrNull())
+                    val name = product[ProductsTable.name]
+                    val salePrice = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
+                    CartItemDto(productId.toString(), name, row[CartItemsTable.quantity], salePrice, imagesByProduct[productId]?.firstOrNull())
                 } else {
-                    val name = product?.let { it[ProductsTable.name] } ?: productId
+                    val name = product?.let { it[ProductsTable.name] } ?: productId.toString()
                     val price = product?.let { p ->
-                        val pr = p.toProductRecord()
-                        pr.salePrice()
+                        p[ProductsTable.discountPrice] ?: p[ProductsTable.price]
                     } ?: BigDecimal.ZERO
-                    CartItemDto(productId, name, row[CartItemsTable.quantity], price,
-                        product?.let { p -> p.toProductRecord().imageUrls.firstOrNull() }, isAvailable = false)
+                    CartItemDto(productId.toString(), name, row[CartItemsTable.quantity], price,
+                        product?.let { imagesByProduct[productId]?.firstOrNull() }, isAvailable = false)
                 }
             }
             val total = items.filter { it.isAvailable }.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
@@ -1124,6 +1170,38 @@ private fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
         createdAt = this[OrdersTable.createdAt],
         comment = this[OrdersTable.comment],
     )
+}
+
+private fun List<org.jetbrains.exposed.sql.ResultRow>.toOrderDtos(): List<OrderDto> {
+    if (isEmpty()) return emptyList()
+    val orderIds = map { it[OrdersTable.id] }
+    val itemsByOrder = OrderItemsTable.selectAll()
+        .where { OrderItemsTable.orderId inList orderIds }
+        .groupBy { it[OrderItemsTable.orderId] }
+        .mapValues { (_, rows) ->
+            rows.map { itemRow ->
+                OrderItemDto(
+                    productId = itemRow[OrderItemsTable.productId].toString(),
+                    productName = itemRow[OrderItemsTable.productName],
+                    quantity = itemRow[OrderItemsTable.quantity],
+                    priceSnapshot = itemRow[OrderItemsTable.priceSnapshot],
+                )
+            }
+        }
+    return map { row ->
+        OrderDto(
+            id = row[OrdersTable.id].toString(),
+            number = row[OrdersTable.number],
+            userId = row[OrdersTable.userId].toString(),
+            status = OrderStatus.valueOf(row[OrdersTable.status]),
+            items = itemsByOrder[row[OrdersTable.id]] ?: emptyList(),
+            totalAmount = row[OrdersTable.totalAmount],
+            deliveryAddressId = row[OrdersTable.deliveryAddressId].toString(),
+            paymentId = row[OrdersTable.paymentId]?.toString(),
+            createdAt = row[OrdersTable.createdAt],
+            comment = row[OrdersTable.comment],
+        )
+    }
 }
 
 private fun org.jetbrains.exposed.sql.ResultRow.toPaymentDto(): PaymentDto = PaymentDto(
