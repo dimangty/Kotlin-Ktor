@@ -1,9 +1,11 @@
 package com.example.kursovikkmp.settings
 
+import com.russhwolf.settings.ExperimentalSettingsImplementation
 import com.russhwolf.settings.KeychainSettings
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
+@OptIn(ExperimentalSettingsImplementation::class)
 actual val moduleSettings: Module = module {
     single {
         // Токены и сессионные данные хранятся в iOS Keychain (защищённое хранилище),

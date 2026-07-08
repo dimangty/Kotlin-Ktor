@@ -113,11 +113,15 @@ class PinLockoutTest {
         val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
         assertNotNull(accessToken)
 
-        // M1: GET /auth/session возвращает профиль пользователя
+        // M1: GET /auth/session возвращает профиль пользователя в SessionResponse
         val session = client.get("/api/v1/auth/session") { bearerAuth(accessToken) }
         assertEquals(HttpStatusCode.OK, session.status)
         val sessionBody = session.bodyJson().jsonObject
-        assertEquals("sessionuser@example.com", sessionBody["email"]?.jsonPrimitive?.content)
+        val userObj = sessionBody["user"]?.jsonObject
+        assertNotNull(userObj)
+        assertEquals("sessionuser@example.com", userObj["email"]?.jsonPrimitive?.content)
+        assertNotNull(sessionBody["device"])
+        assertNotNull(sessionBody["cartItemsCount"])
     }
 
     @Test

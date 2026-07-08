@@ -22,6 +22,7 @@ data class ProductSummaryDto(
     val stock: Int = 0,
     val rating: Double,
     val imageUrls: List<String> = emptyList(),
+    val reviewsCount: Int = 0,
 )
 
 @Serializable
@@ -36,6 +37,7 @@ data class ProductDto(
     val rating: Double,
     val imageUrls: List<String> = emptyList(),
     val isActive: Boolean = true,
+    val reviewsCount: Int = 0,
 )
 
 @Serializable

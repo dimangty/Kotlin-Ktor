@@ -123,8 +123,7 @@ fun Application.module() {
 
 private class AccessLog(path: String?) {
     private val path: Path? = path?.let(Path::of)
-    // L4: асинхронная запись — не блокирует request pipeline.
-    private val logQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
     private val writerThread: Thread?
 
     init {
@@ -132,14 +131,9 @@ private class AccessLog(path: String?) {
             Thread({
                 while (true) {
                     val entries = mutableListOf<String>()
-                    while (entries.isEmpty()) {
-                        val line = logQueue.poll()
-                        if (line != null) entries.add(line) else Thread.sleep(100)
-                        while (entries.size < 100) {
-                            val next = logQueue.poll() ?: break
-                            entries.add(next)
-                        }
-                    }
+                    val head = logQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (head != null) entries.add(head) else continue
+                    logQueue.drainTo(entries, 99)
                     flushEntries(entries)
                 }
             }, "AccessLog-writer").apply { isDaemon = true; start() }
@@ -150,11 +144,11 @@ private class AccessLog(path: String?) {
 
     fun write(method: String, uri: String, status: Int, durationMs: Long, userAgent: String?) {
         if (path == null || writerThread == null) return
-        // L4: Instant.truncatedTo(MILLIS) даёт фиксированную дробную часть для парсера Fluent Bit.
         val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
-        logQueue.add(
-            """{"time":"$timestamp","method":"${json(method)}","uri":"${json(uri)}","status":$status,"durationMs":$durationMs,"userAgent":"${json(userAgent.orEmpty())}"}""" + "\n",
-        )
+        val entry = """{"time":"$timestamp","method":"${json(method)}","uri":"${json(uri)}","status":$status,"durationMs":$durationMs,"userAgent":"${json(userAgent.orEmpty())}"}""" + "\n"
+        if (!logQueue.offer(entry)) {
+            System.err.println("AccessLog queue full, dropping entry")
+        }
     }
 
     private fun flushEntries(entries: List<String>) {

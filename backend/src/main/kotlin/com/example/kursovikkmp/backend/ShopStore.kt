@@ -132,6 +132,23 @@ internal class ShopStore {
         transaction { requireUser(userId).toDto() }
     }
 
+    fun sessionResponse(userId: String, deviceId: String?): SessionResponse = locked {
+        transaction {
+            val user = requireUser(userId).toDto()
+            val pinEnabled = deviceId?.let { did ->
+                runCatching { parseUuid(did) }.getOrNull()?.let { uuid ->
+                    DevicePinsTable.selectAll().where {
+                        (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq uuid)
+                    }.singleOrNull() != null
+                } ?: false
+            } ?: false
+            val cartItemsCount = CartItemsTable.selectAll().where {
+                CartItemsTable.userId eq uuidFrom(userId)
+            }.sumOf { it[CartItemsTable.quantity] }
+            SessionResponse(user = user, device = DeviceSessionDto(pinEnabled), cartItemsCount = cartItemsCount)
+        }
+    }
+
     fun updateProfile(userId: String, request: UpdateProfileRequest): UserDto = locked {
         if (request.email != null) {
             throw ApiException(HttpStatusCode.BadRequest, "EMAIL_CHANGE_NOT_ALLOWED", "Email cannot be changed here")
@@ -170,6 +187,7 @@ internal class ShopStore {
             // В Keycloak-режиме пароль живёт в Keycloak — меняем через Admin REST API.
             keycloak.login(LoginRequest(user.email, request.oldPassword), user.id)
             keycloak.changePassword(userId, request.newPassword)
+            // Keycloak-режим: TODO — отозвать сессии через POST /admin/realms/{realm}/users/{id}/logout (manual verification)
             return@locked
         }
         requireConfiguredAuthBackend()
@@ -181,6 +199,7 @@ internal class ShopStore {
                 it[UsersTable.passwordHash] = Passwords.hash(request.newPassword)
             }
         }
+        sessions.logout(userId, null)
     }
 
     fun createPin(userId: String, request: PinSetRequest) = locked {
@@ -351,18 +370,24 @@ internal class ShopStore {
     fun listProducts(categoryId: String?, page: Int, size: Int, sort: String?): PageResponse<ProductSummaryDto> = locked {
         transaction {
             val categoryFilter = categoryId?.let(::categoryWithDescendants)
-            val filtered = ProductsTable.selectAll().where {
-                ProductsTable.isActive eq true
-            }.filter { categoryFilter == null || it[ProductsTable.categoryId].toString() in categoryFilter }
-                .map { it.toProductRecord() }
+            val safePage = page.coerceAtLeast(0)
+            val safeSize = size.coerceIn(1, 100)
+            var query = ProductsTable.selectAll().where { ProductsTable.isActive eq true }
+            val allItems = query.map { it.toProductRecord() }
+                .let { if (categoryFilter != null) it.filter { r -> r.categoryId in categoryFilter } else it }
             val sorted = when (sort) {
-                "price_asc" -> filtered.sortedBy { it.salePrice() }
-                "price_desc" -> filtered.sortedByDescending { it.salePrice() }
-                "rating" -> filtered.sortedByDescending { it.rating }
-                "new" -> filtered.sortedWith(compareByDescending<ProductRecord> { it.createdAt }.thenBy { it.name })
-                else -> filtered.sortedBy { it.name }
+                "price_asc" -> allItems.sortedBy { it.salePrice() }
+                "price_desc" -> allItems.sortedByDescending { it.salePrice() }
+                "rating" -> allItems.sortedByDescending { it.rating }
+                "new" -> allItems.sortedWith(compareByDescending<ProductRecord> { it.createdAt }.thenBy { it.name })
+                else -> allItems.sortedBy { it.name }
             }
-            sorted.map { it.toSummaryDto() }.page(page, size)
+            val totalItems = sorted.size.toLong()
+            val from = (safePage * safeSize).coerceAtMost(sorted.size)
+            val to = (from + safeSize).coerceAtMost(sorted.size)
+            val items = sorted.subList(from, to).map { it.toSummaryDto() }
+            val totalPages = if (totalItems == 0L) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
+            PageResponse(items, safePage, safeSize, totalPages, totalItems.toInt())
         }
     }
 
@@ -377,15 +402,30 @@ internal class ShopStore {
         val normalized = q.trim().lowercase()
         transaction {
             val categoryFilter = categoryId?.let(::categoryWithDescendants)
-            ProductsTable.selectAll().where { ProductsTable.isActive eq true }
-                .toList()
-                .filter { normalized.isBlank() || it[ProductsTable.name].lowercase().contains(normalized) || it[ProductsTable.description].lowercase().contains(normalized) }
-                .filter { categoryFilter == null || it[ProductsTable.categoryId].toString() in categoryFilter }
-                .filter { priceMin == null || it[ProductsTable.price] >= priceMin }
-                .filter { priceMax == null || it[ProductsTable.price] <= priceMax }
-                .sortedByDescending { it[ProductsTable.rating] }
-                .map { it.toProductRecord().toSummaryDto() }
-                .page(page, size)
+            val safePage = page.coerceAtLeast(0)
+            val safeSize = size.coerceIn(1, 100)
+            var query = ProductsTable.selectAll().where { ProductsTable.isActive eq true }
+            if (normalized.isNotBlank()) {
+                query = query.andWhere {
+                    (ProductsTable.name.lowerCase() like "%$normalized%") or
+                        (ProductsTable.description.lowerCase() like "%$normalized%")
+                }
+            }
+            if (priceMin != null) {
+                query = query.andWhere { ProductsTable.price greaterEq priceMin }
+            }
+            if (priceMax != null) {
+                query = query.andWhere { ProductsTable.price lessEq priceMax }
+            }
+            val allItems = query.map { it.toProductRecord() }
+                .let { if (categoryFilter != null) it.filter { r -> r.categoryId in categoryFilter } else it }
+                .sortedByDescending { it.rating }
+            val totalItems = allItems.size.toLong()
+            val from = (safePage * safeSize).coerceAtMost(allItems.size)
+            val to = (from + safeSize).coerceAtMost(allItems.size)
+            val items = allItems.subList(from, to).map { it.toSummaryDto() }
+            val totalPages = if (totalItems == 0L) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
+            PageResponse(items, safePage, safeSize, totalPages, totalItems.toInt())
         }
     }
 
@@ -509,20 +549,17 @@ internal class ShopStore {
                 val product = activeProduct(productId)
                 OrderItemDto(productId, product.name, row[CartItemsTable.quantity], product.salePrice())
             }
-            val outOfStock = orderItems.filter { item ->
-                val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(item.productId) }.single()
-                row[ProductsTable.stock] < item.quantity
-            }
-            if (outOfStock.isNotEmpty()) {
-                throw ApiException(
-                    HttpStatusCode.Conflict,
-                    "OUT_OF_STOCK",
-                    "Some items are out of stock: ${outOfStock.joinToString { it.productName }}",
-                    mapOf("items" to outOfStock.joinToString(",") { it.productId }),
-                )
-            }
             orderItems.forEach { item ->
-                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(item.productId) }.single()
+                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(item.productId) }.singleOrNull()
+                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+                if (productRow[ProductsTable.stock] < item.quantity) {
+                    throw ApiException(
+                        HttpStatusCode.Conflict,
+                        "OUT_OF_STOCK",
+                        "Item ${item.productName} is out of stock",
+                        mapOf("items" to item.productId),
+                    )
+                }
                 val newStock = productRow[ProductsTable.stock] - item.quantity
                 ProductsTable.update({ ProductsTable.id eq uuidFrom(item.productId) }) {
                     it[ProductsTable.stock] = newStock
@@ -532,7 +569,10 @@ internal class ShopStore {
             val orderId = uuid()
             val paymentId = uuid()
             val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
-            val orderNumber = (OrdersTable.selectAll().maxOfOrNull { it[OrdersTable.number] } ?: 1041) + 1
+            val orderNumber = exec("SELECT NEXTVAL('order_number_seq')") { rs ->
+                rs.next()
+                rs.getInt(1)
+            } ?: throw ApiException(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Failed to generate order number")
             OrdersTable.insert {
                 it[OrdersTable.id] = uuidFrom(orderId)
                 it[OrdersTable.number] = orderNumber
@@ -569,12 +609,19 @@ internal class ShopStore {
 
     fun listOrders(userId: String, page: Int, size: Int, status: String?): PageResponse<OrderDto> = locked {
         transaction {
+            val safePage = page.coerceAtLeast(0)
+            val safeSize = size.coerceIn(1, 100)
             val statusFilter = status?.let { runCatching { OrderStatus.valueOf(it) }.getOrNull() }
-            OrdersTable.selectAll().where { OrdersTable.userId eq uuidFrom(userId) }
-                .filter { statusFilter == null || it[OrdersTable.status] == statusFilter?.name }
-                .sortedByDescending { it[OrdersTable.createdAt] }
+            var query = OrdersTable.selectAll().where { OrdersTable.userId eq uuidFrom(userId) }
+            if (statusFilter != null) {
+                query = query.andWhere { OrdersTable.status eq statusFilter.name }
+            }
+            val totalItems = query.count()
+            val sorted = query.orderBy(OrdersTable.createdAt to SortOrder.DESC)
+            val items = sorted.limit(safeSize).offset((safePage * safeSize).toLong())
                 .map { it.toOrderDto() }
-                .page(page, size)
+            val totalPages = if (totalItems == 0L) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
+            PageResponse(items, safePage, safeSize, totalPages, totalItems.toInt())
         }
     }
 
@@ -767,21 +814,26 @@ internal class ShopStore {
     fun getReviews(productId: String, page: Int, size: Int): PageResponse<ReviewDto> = locked {
         transaction {
             activeProduct(productId)
-            ReviewsTable.selectAll().where { ReviewsTable.productId eq uuidFrom(productId) }
-                .sortedByDescending { it[ReviewsTable.createdAt] }
-                .map { row ->
-                    val userRow = UsersTable.selectAll().where { UsersTable.id eq row[ReviewsTable.userId] }.single()
-                    ReviewDto(
-                        id = row[ReviewsTable.id].toString(),
-                        userId = row[ReviewsTable.userId].toString(),
-                        authorName = userRow[UsersTable.fullName],
-                        productId = productId,
-                        rating = row[ReviewsTable.rating],
-                        text = row[ReviewsTable.text],
-                        createdAt = row[ReviewsTable.createdAt],
-                    )
-                }
-                .page(page, size)
+            val safePage = page.coerceAtLeast(0)
+            val safeSize = size.coerceIn(1, 100)
+            val query = ReviewsTable.selectAll().where { ReviewsTable.productId eq uuidFrom(productId) }
+            val totalItems = query.count()
+            val sorted = query.orderBy(ReviewsTable.createdAt to SortOrder.DESC)
+                .limit(safeSize).offset((safePage * safeSize).toLong())
+            val items = sorted.map { row ->
+                val userRow = UsersTable.selectAll().where { UsersTable.id eq row[ReviewsTable.userId] }.single()
+                ReviewDto(
+                    id = row[ReviewsTable.id].toString(),
+                    userId = row[ReviewsTable.userId].toString(),
+                    authorName = userRow[UsersTable.fullName],
+                    productId = productId,
+                    rating = row[ReviewsTable.rating],
+                    text = row[ReviewsTable.text],
+                    createdAt = row[ReviewsTable.createdAt],
+                )
+            }
+            val totalPages = if (totalItems == 0L) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
+            PageResponse(items, safePage, safeSize, totalPages, totalItems.toInt())
         }
     }
 
@@ -864,10 +916,21 @@ internal class ShopStore {
         return transaction {
             val items = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.map { row ->
                 val productId = row[CartItemsTable.productId].toString()
-                val product = activeProduct(productId)
-                CartItemDto(productId, product.name, row[CartItemsTable.quantity], product.salePrice(), product.imageUrls.firstOrNull())
+                val product = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull()
+                if (product != null && product[ProductsTable.isActive]) {
+                    val pr = product.toProductRecord()
+                    CartItemDto(productId, pr.name, row[CartItemsTable.quantity], pr.salePrice(), pr.imageUrls.firstOrNull())
+                } else {
+                    val name = product?.let { it[ProductsTable.name] } ?: productId
+                    val price = product?.let { p ->
+                        val pr = p.toProductRecord()
+                        pr.salePrice()
+                    } ?: BigDecimal.ZERO
+                    CartItemDto(productId, name, row[CartItemsTable.quantity], price,
+                        product?.let { p -> p.toProductRecord().imageUrls.firstOrNull() }, isAvailable = false)
+                }
             }
-            val total = items.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
+            val total = items.filter { it.isAvailable }.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
             CartDto(id = userId, userId = userId, items = items, totalAmount = total, updatedAt = now())
         }
     }
@@ -937,6 +1000,7 @@ private fun org.jetbrains.exposed.sql.ResultRow.toProductRecord(): ProductRecord
         isActive = this[ProductsTable.isActive],
         soldLast30Days = this[ProductsTable.soldLast30Days],
         createdAt = this[ProductsTable.createdAt],
+        reviewsCount = ReviewsTable.selectAll().where { ReviewsTable.productId eq productId }.count().toInt(),
     )
 }
 
@@ -1056,10 +1120,7 @@ private fun validatePin(pin: String) {
 }
 
 private fun productImageUrl(fileName: String): String {
-    val publicBaseUrl = (System.getProperty("shopkmp.public.base.url") ?: System.getenv("PUBLIC_BASE_URL") ?: "http://127.0.0.1:8080")
-        .trim()
-        .trimEnd('/')
-    return "$publicBaseUrl/images/products/$fileName"
+    return "/images/products/$fileName"
 }
 
 private fun <T> List<T>.page(page: Int, size: Int): PageResponse<T> {

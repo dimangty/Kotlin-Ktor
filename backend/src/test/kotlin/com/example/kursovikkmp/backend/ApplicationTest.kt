@@ -15,6 +15,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -23,13 +25,12 @@ import kotlin.test.assertTrue
 class ApplicationTest {
     private val json = Json { ignoreUnknownKeys = true }
 
-    // L8: настройки moved to @BeforeTest instead of init block — тесты не зависят от порядка.
-    @org.junit.Before
+    @BeforeTest
     fun setUp() {
         System.setProperty("shopkmp.auth.backend", "local")
     }
 
-    @org.junit.After
+    @AfterTest
     fun tearDown() {
         System.clearProperty("shopkmp.auth.backend")
         System.clearProperty("shopkmp.admin.emails")
@@ -51,7 +52,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.OK, products.status)
         assertEquals(2, products.bodyJson().jsonArray.size)
         val imageUrl = products.bodyJson().jsonArray.first().jsonObject["imageUrls"]?.jsonArray?.first()?.jsonPrimitive?.content
-        assertEquals(true, imageUrl?.startsWith("http://127.0.0.1:8080/images/products/"))
+        assertEquals(true, imageUrl?.startsWith("/images/products/"))
 
         val productImage = client.get("/images/products/headphones.jpg")
         assertEquals(HttpStatusCode.OK, productImage.status)

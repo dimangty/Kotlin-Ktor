@@ -26,12 +26,20 @@ class AuthServiceImpl(
     override fun hasSavedSession(): Boolean =
         backendSession.accessToken.isNotBlank() || backendSession.refreshToken.isNotBlank()
 
-    // M1: тихое восстановление сессии — проверяет access token на сервере,
+    // M1: восстановление сессии — проверяет access token на сервере,
     // при 401 пытается refresh, при неудаче очищает токены.
+    // Также актуализирует isPinConfigured из ответа сервера.
     override suspend fun restoreSession(): Boolean {
         if (!hasSavedSession()) return false
-        return when (authApi.getSession()) {
-            is RemoteResult.Success -> true
+        return when (val response = authApi.getSession(backendSession.deviceId)) {
+            is RemoteResult.Success -> {
+                if (response.data.device.pinEnabled) {
+                    backendSession.markPinConfigured(backendSession.currentDeviceName())
+                } else {
+                    backendSession.clearPin()
+                }
+                true
+            }
             is RemoteResult.Error -> {
                 // RequestExecutor уже очистил токены при неудачном refresh;
                 // сессию восстановить невозможно.
@@ -150,7 +158,7 @@ class AuthServiceImpl(
                 )
             }
 
-            is RemoteResult.Error -> localPinDevices()
+            is RemoteResult.Error -> emptyList()
         }
     }
 
@@ -185,14 +193,4 @@ class AuthServiceImpl(
 
             is RemoteResult.Error -> Result.failure(error)
         }
-
-    private fun localPinDevices(): List<AuthPinDevice> =
-        listOf(
-            AuthPinDevice(
-                id = backendSession.deviceId,
-                name = backendSession.currentDeviceName(),
-                lastUsedText = backendSession.currentDeviceLastUsed(),
-                isCurrent = true,
-            ),
-        )
 }

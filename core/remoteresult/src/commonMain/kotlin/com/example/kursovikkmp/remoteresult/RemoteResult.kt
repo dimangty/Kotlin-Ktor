@@ -18,5 +18,3 @@ sealed class RemoteResult<out T> {
 
     fun isErrorHandled(): Boolean = false
 }
-
-fun RemoteResult.Error.isErrorHandled(): Boolean = false

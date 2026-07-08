@@ -21,6 +21,7 @@ import com.example.kursovikkmp.remoteresult.RemoteResult
 
 class BackendShopRepository(
     private val shopApi: ShopApi,
+    private val networkBaseUrl: String,
 ) : ShopRepository {
     private var categoriesById: Map<String, String> = emptyMap()
     private var categoryIdsByName: Map<String, String> = emptyMap()
@@ -160,8 +161,8 @@ class BackendShopRepository(
             priceRub = (discountPrice ?: price).toRubDouble(),
             stock = stock,
             rating = rating,
-            reviews = 0,
-            imageUrl = imageUrls.firstOrNull(),
+            reviews = reviewsCount,
+            imageUrl = imageUrls.firstOrNull()?.let { resolveImageUrl(it) },
         )
 
     private suspend fun ProductDto.toDomain(): ShopProduct =
@@ -173,9 +174,12 @@ class BackendShopRepository(
             priceRub = (discountPrice ?: price).toRubDouble(),
             stock = stock,
             rating = rating,
-            reviews = 0,
-            imageUrl = imageUrls.firstOrNull(),
+            reviews = reviewsCount,
+            imageUrl = imageUrls.firstOrNull()?.let { resolveImageUrl(it) },
         )
+
+    private fun resolveImageUrl(url: String): String =
+        if (url.startsWith("http")) url else "${networkBaseUrl.trimEnd('/')}$url"
 
     // M9: полное маппинг статусов заказа из README.
     private fun OrderDto.toDomain(

@@ -67,6 +67,18 @@ internal data class UserDto(
 )
 
 @Serializable
+internal data class SessionResponse(
+    val user: UserDto,
+    val device: DeviceSessionDto,
+    val cartItemsCount: Int,
+)
+
+@Serializable
+internal data class DeviceSessionDto(
+    val pinEnabled: Boolean,
+)
+
+@Serializable
 internal data class UpdateProfileRequest(
     val fullName: String,
     val phone: String,
@@ -97,6 +109,7 @@ internal data class ProductDto(
     val rating: Double,
     val imageUrls: List<String>,
     val isActive: Boolean,
+    val reviewsCount: Int = 0,
 )
 
 @Serializable
@@ -112,6 +125,7 @@ internal data class ProductSummaryDto(
     val stock: Int,
     val rating: Double,
     val imageUrls: List<String>,
+    val reviewsCount: Int = 0,
 )
 
 @Serializable
@@ -144,6 +158,7 @@ internal data class CartItemDto(
     @Serializable(with = BigDecimalAsStringSerializer::class)
     val priceSnapshot: BigDecimal,
     val imageUrl: String?,
+    val isAvailable: Boolean = true,
 )
 
 @Serializable
@@ -267,10 +282,11 @@ internal data class ProductRecord(
     val isActive: Boolean,
     val soldLast30Days: Int,
     val createdAt: String = "",
+    val reviewsCount: Int = 0,
 ) {
     fun salePrice(): BigDecimal = discountPrice ?: price
-    fun toDto() = ProductDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, isActive)
-    fun toSummaryDto() = ProductSummaryDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls)
+    fun toDto() = ProductDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, isActive, reviewsCount)
+    fun toSummaryDto() = ProductSummaryDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, reviewsCount)
 }
 
 @Serializable

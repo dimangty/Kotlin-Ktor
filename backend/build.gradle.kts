@@ -35,6 +35,7 @@ dependencies {
     implementation(libs.exposed.dao)
     implementation(libs.exposed.jdbc)
     implementation(libs.flyway.core)
+    implementation(libs.flyway.database.postgresql)
     implementation(libs.hikari)
     implementation(libs.postgresql)
     implementation(libs.password4j)

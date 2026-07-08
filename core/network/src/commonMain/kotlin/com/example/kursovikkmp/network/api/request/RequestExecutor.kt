@@ -26,6 +26,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal class RequestExecutor(
     private val apiHttpClient: ApiHttpClient,
@@ -36,7 +38,7 @@ internal class RequestExecutor(
     // а не запускают второй с уже использованным refresh-токеном.
     private val refreshMutex = Mutex()
     private var lastRefreshResult: Boolean = false
-    private var lastRefreshTime: Long = 0L
+    private var lastRefreshMark: TimeMark? = null
     private val refreshCooldownMs = 5000L
 
     suspend inline fun <reified T> execute(
@@ -134,8 +136,8 @@ internal class RequestExecutor(
         }
 
         // Если недавний refresh уже успешен — не повторяем, токен обновлён.
-        val now = currentTimeMs()
-        if (lastRefreshResult && (now - lastRefreshTime) < refreshCooldownMs) {
+        val elapsed = lastRefreshMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
+        if (lastRefreshResult && elapsed < refreshCooldownMs) {
             return@withLock true
         }
 
@@ -148,7 +150,7 @@ internal class RequestExecutor(
                 val shouldClear = response.status.value == 401
                 if (shouldClear) backendSession.clearTokens()
                 lastRefreshResult = false
-                lastRefreshTime = now
+                lastRefreshMark = TimeSource.Monotonic.markNow()
                 return@runCatching false
             }
             val tokens = response.body<TokenResponse>()
@@ -158,7 +160,7 @@ internal class RequestExecutor(
                 refreshToken = tokens.refreshToken,
             )
             lastRefreshResult = true
-            lastRefreshTime = now
+            lastRefreshMark = TimeSource.Monotonic.markNow()
             true
         }.getOrElse { e ->
             // Сохраняем токены при сетевых ошибках — сессия не должна пропадать без явного 401.
@@ -167,11 +169,8 @@ internal class RequestExecutor(
                 else -> backendSession.clearTokens()
             }
             lastRefreshResult = false
-            lastRefreshTime = currentTimeMs()
+            lastRefreshMark = TimeSource.Monotonic.markNow()
             false
         }
     }
-
-    // Платформенно-независимое время (kotlinx-datetime уже в зависимостях).
-    private fun currentTimeMs(): Long = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
 }

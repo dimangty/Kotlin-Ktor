@@ -74,17 +74,17 @@ class InMemoryShopRepository : ShopRepository {
 
     companion object {
         private val products = listOf(
-            ShopProduct("headphones", "Беспроводные наушники", "Электроника", "Шумоподавление, Bluetooth 5.3, USB-C и до 32 часов работы.", 4_990, 18, 4.7, 186),
-            ShopProduct("blender", "Блендер кухонный", "Дом", "Стеклянная чаша, 6 скоростей и режим колки льда.", 6_490, 9, 4.6, 94),
-            ShopProduct("watch", "Фитнес-браслет", "Спорт", "Пульс, сон, тренировки и защита от воды.", 3_990, 24, 4.5, 138),
-            ShopProduct("backpack", "Детский рюкзак", "Дети", "Легкий рюкзак с ортопедической спинкой.", 2_490, 31, 4.8, 72),
-            ShopProduct("lamp", "Настольная лампа", "Дом", "Теплый и холодный свет, диммер и компактная база.", 1_990, 45, 4.4, 61),
+            ShopProduct("headphones", "Беспроводные наушники", "Электроника", "Шумоподавление, Bluetooth 5.3, USB-C и до 32 часов работы.", 4990.0, 18, 4.7, 186),
+            ShopProduct("blender", "Блендер кухонный", "Дом", "Стеклянная чаша, 6 скоростей и режим колки льда.", 6490.0, 9, 4.6, 94),
+            ShopProduct("watch", "Фитнес-браслет", "Спорт", "Пульс, сон, тренировки и защита от воды.", 3990.0, 24, 4.5, 138),
+            ShopProduct("backpack", "Детский рюкзак", "Дети", "Легкий рюкзак с ортопедической спинкой.", 2490.0, 31, 4.8, 72),
+            ShopProduct("lamp", "Настольная лампа", "Дом", "Теплый и холодный свет, диммер и компактная база.", 1990.0, 45, 4.4, 61),
         )
 
         private val initialOrders = listOf(
-            ShopOrder(1042, ShopOrderStatus.Delivering, 11_480, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.Card),
-            ShopOrder(1038, ShopOrderStatus.Completed, 7_990, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.Sbp),
-            ShopOrder(1031, ShopOrderStatus.Cancelled, 2_490, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.OnDelivery),
+            ShopOrder(1042, ShopOrderStatus.Delivering, 11480.0, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.Card),
+            ShopOrder(1038, ShopOrderStatus.Completed, 7990.0, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.Sbp),
+            ShopOrder(1031, ShopOrderStatus.Cancelled, 2490.0, "Новосибирск, Красный проспект, 1", ShopPaymentMethod.OnDelivery),
         )
     }
 }

@@ -84,6 +84,7 @@ internal object DatabaseFactory {
             CartItemsTable, AddressesTable, OrdersTable, OrderItemsTable,
             PaymentsTable, ReviewsTable, DevicePinsTable,
         )
+        exec("CREATE SEQUENCE IF NOT EXISTS order_number_seq START WITH 1042")
     }
 
     // Начальные данные каталога для H2 in-memory

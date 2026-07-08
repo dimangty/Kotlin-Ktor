@@ -27,7 +27,8 @@ internal fun Route.authRoutes(store: ShopStore) {
     route("/auth") {
         get("/session") {
             val user = call.requireUser(store)
-            call.respond(store.userDto(user.id))
+            val deviceId = call.request.queryParameters["deviceId"]
+            call.respond(store.sessionResponse(user.id, deviceId))
         }
         post("/register") {
             val request = call.receive<RegisterRequest>()
