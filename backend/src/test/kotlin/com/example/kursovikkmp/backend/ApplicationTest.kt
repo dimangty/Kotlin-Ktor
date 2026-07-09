@@ -973,13 +973,17 @@ class ApplicationTest {
         val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
         assertNotNull(accessToken)
 
+        val me = client.get("/api/v1/users/me") { bearerAuth(accessToken) }
+        val userId = me.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(userId)
+
         val resp = client.put("/api/v1/users/me/avatar") {
             contentType(ContentType.Application.Json)
             bearerAuth(accessToken)
-            setBody("""{"avatarUrl":"/uploads/users/testuser/avatar.png"}""")
+            setBody("""{"avatarUrl":"/uploads/users/$userId/avatar.png"}""")
         }
         assertEquals(HttpStatusCode.OK, resp.status)
-        assertEquals("/uploads/users/testuser/avatar.png", resp.bodyJson().jsonObject["avatarUrl"]?.jsonPrimitive?.content)
+        assertEquals("/uploads/users/$userId/avatar.png", resp.bodyJson().jsonObject["avatarUrl"]?.jsonPrimitive?.content)
     }
 
     @Test

@@ -26,8 +26,14 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import io.ktor.util.AttributeKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
-import kotlinx.coroutines.runBlocking
 import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
 import java.awt.Color
@@ -39,6 +45,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 import javax.imageio.ImageIO
 
@@ -49,58 +56,45 @@ fun main() {
     }.start(wait = true)
 }
 
+private val TraceIdKey = AttributeKey<String>("TraceId")
+
 fun Application.module() {
     val appJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         explicitNulls = false
     }
-    // Инициализация PostgreSQL через HikariCP + Flyway-миграции.
-    // Если БД не настроена — работает в in-memory режиме (для тестов/local).
     DatabaseFactory.init()
     val store = ShopStore()
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
 
+    val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val orderExpiryMinutes = System.getenv("ORDER_EXPIRY_MINUTES")?.toIntOrNull() ?: 15
     val expiryIntervalMs = 60_000L
-    java.util.Timer("ExpiredOrderCleanup", true).apply {
-        scheduleAtFixedRate(
-            object : java.util.TimerTask() {
-                override fun run() {
-                    runCatching {
-                        runBlocking { store.cancelExpiredOrders(orderExpiryMinutes) }
-                    }.onFailure { error ->
-                        System.err.println("Expired order cleanup failed: ${error.message}")
-                    }
-                }
-            },
-            expiryIntervalMs,
-            expiryIntervalMs,
-        )
+    backgroundScope.launch {
+        while (isActive) {
+            runCatching { store.cancelExpiredOrders(orderExpiryMinutes) }
+                .onFailure { System.err.println("Expired order cleanup failed: ${it.message}") }
+            delay(expiryIntervalMs)
+        }
     }
 
     val webhookCleanupIntervalMs = 300_000L
     val webhookTtlSeconds = 360L
-    java.util.Timer("WebhookCleanup", true).apply {
-        scheduleAtFixedRate(
-            object : java.util.TimerTask() {
-                override fun run() {
-                    runCatching {
-                        runBlocking { store.cleanupExpiredWebhooks(webhookTtlSeconds) }
-                    }.onFailure { error ->
-                        System.err.println("Webhook cleanup failed: ${error.message}")
-                    }
-                }
-            },
-            webhookCleanupIntervalMs,
-            webhookCleanupIntervalMs,
-        )
+    backgroundScope.launch {
+        while (isActive) {
+            runCatching { store.cleanupExpiredWebhooks(webhookTtlSeconds) }
+                .onFailure { System.err.println("Webhook cleanup failed: ${it.message}") }
+            delay(webhookCleanupIntervalMs)
+        }
     }
 
+    install(CallLogging)
     install(ContentNegotiation) {
         json(appJson)
     }
-    install(CallLogging)
+    // CORS configuration: CORS_ALLOW_ALL=true + Authorization header is opt-in.
+    // Must never be enabled in production — any origin with credentials is insecure.
     install(CORS) {
         val corsAllowAll = System.getenv("CORS_ALLOW_ALL")?.equals("true", ignoreCase = true) == true
         val allowedOrigins = System.getenv("ALLOWED_ORIGINS")?.takeIf { it.isNotBlank() }
@@ -115,22 +109,35 @@ fun Application.module() {
         allowMethod(HttpMethod.Patch)
         allowMethod(HttpMethod.Put)
     }
+    val authRateLimiter = AuthRateLimiter()
+    val isTest = System.getProperty("shopkmp.test") == "true"
+    if (!isTest) {
+        intercept(ApplicationCallPipeline.Call) {
+            val path = call.request.uri.removePrefix("/api/v1")
+            if (path.startsWith("/auth/register") || path.startsWith("/auth/login") || path.startsWith("/auth/refresh")) {
+                if (!authRateLimiter.allow(call)) {
+                    throw ApiException(HttpStatusCode(429, "Too Many Requests"), "RATE_LIMIT_EXCEEDED", "Too many requests, please try later")
+                }
+            }
+        }
+    }
     install(StatusPages) {
         exception<ApiException> { call, cause ->
             call.respondError(cause.status, cause.code, cause.message, cause.details)
         }
-        // Некорректное/невалидное тело запроса (в т.ч. ошибки десериализации) — это 400, а не 500.
         exception<BadRequestException> { call, _ ->
             call.respondError(HttpStatusCode.BadRequest, "BAD_REQUEST", "Malformed or invalid request")
         }
         exception<Throwable> { call, cause ->
-            // Детали внутренней ошибки пишем в лог, но не отдаём клиенту.
-            call.application.environment.log.error("Unhandled error while processing ${call.request.uri}", cause)
+            val traceId = call.attributes.getOrNull(TraceIdKey) ?: uuid()
+            call.application.environment.log.error("Unhandled error while processing ${call.request.uri} traceId=$traceId", cause)
             call.respondError(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Internal error")
         }
     }
     intercept(ApplicationCallPipeline.Monitoring) {
         val startedAt = System.currentTimeMillis()
+        val traceId = uuid()
+        call.attributes.put(TraceIdKey, traceId)
         try {
             proceed()
         } finally {
@@ -140,6 +147,7 @@ fun Application.module() {
                 status = call.response.status()?.value ?: HttpStatusCode.OK.value,
                 durationMs = System.currentTimeMillis() - startedAt,
                 userAgent = call.request.headers[HttpHeaders.UserAgent],
+                traceId = traceId,
             )
         }
     }
@@ -177,6 +185,16 @@ fun Application.module() {
         get("/openapi.json") {
             call.respondText(openApiSpecJson, io.ktor.http.ContentType.Application.Json)
         }
+        get("/swagger-ui/swagger-ui.css") {
+            val css = javaClass.classLoader.getResourceAsStream("swagger-ui/swagger-ui.css")?.readAllBytes()
+                ?: byteArrayOf()
+            call.respondBytes(css, ContentType("text", "css"))
+        }
+        get("/swagger-ui/swagger-ui-bundle.js") {
+            val js = javaClass.classLoader.getResourceAsStream("swagger-ui/swagger-ui-bundle.js")?.readAllBytes()
+                ?: byteArrayOf()
+            call.respondBytes(js, ContentType("application", "javascript"))
+        }
 
         route("/api/v1") {
             authRoutes(store)
@@ -189,6 +207,42 @@ fun Application.module() {
             paymentRoutes(store)
             reviewRoutes(store)
         }
+    }
+}
+
+private class AuthRateLimiter {
+    private data class Window(val hits: Int, val resetAt: Long)
+
+    private val buckets = ConcurrentHashMap<String, Window>()
+    private val loginLimit = 5
+    private val registerLimit = 3
+    private val refreshLimit = 10
+    private val windowSeconds = 60L
+
+    fun allow(call: ApplicationCall): Boolean {
+        val ip = call.request.local.remoteAddress
+        val path = call.request.uri.removePrefix("/api/v1")
+        val key = when {
+            path.startsWith("/auth/register") -> "reg:$ip"
+            path.startsWith("/auth/login") -> "login:$ip"
+            path.startsWith("/auth/refresh") -> "refresh:$ip"
+            else -> return true
+        }
+        val limit = when {
+            path.startsWith("/auth/register") -> registerLimit
+            path.startsWith("/auth/login") -> loginLimit
+            path.startsWith("/auth/refresh") -> refreshLimit
+            else -> return true
+        }
+        val now = System.currentTimeMillis()
+        val window = buckets.compute(key) { _, existing ->
+            if (existing == null || now > existing.resetAt) {
+                Window(1, now + windowSeconds * 1000)
+            } else {
+                Window(existing.hits + 1, existing.resetAt)
+            }
+        }
+        return window!!.hits <= limit
     }
 }
 
@@ -213,10 +267,11 @@ private class AccessLog(path: String?) {
         }
     }
 
-    fun write(method: String, uri: String, status: Int, durationMs: Long, userAgent: String?) {
+    fun write(method: String, uri: String, status: Int, durationMs: Long, userAgent: String?, traceId: String? = null) {
         if (path == null || writerThread == null) return
         val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
-        val entry = """{"time":"$timestamp","method":"${json(method)}","uri":"${json(uri)}","status":$status,"durationMs":$durationMs,"userAgent":"${json(userAgent.orEmpty())}"}""" + "\n"
+        val traceField = if (traceId != null) ""","traceId":"${json(traceId)}"""" else ""
+        val entry = """{"time":"$timestamp","method":"${json(method)}","uri":"${json(uri)}","status":$status,"durationMs":$durationMs,"userAgent":"${json(userAgent.orEmpty())}"$traceField}""" + "\n"
         if (!logQueue.offer(entry)) {
             System.err.println("AccessLog queue full, dropping entry")
         }
@@ -249,7 +304,8 @@ private suspend fun ApplicationCall.respondError(
     message: String,
     details: Map<String, String>? = null,
 ) {
-    respond(status, ApiErrorResponse(ApiError(code, message, uuid(), details)))
+    val traceId = attributes.getOrNull(TraceIdKey) ?: uuid()
+    respond(status, ApiErrorResponse(ApiError(code, message, traceId, details)))
 }
 
 internal suspend fun ApplicationCall.respondWithStatus(status: HttpStatusCode) {
@@ -327,11 +383,11 @@ private val swaggerUiHtml = """
 <html>
 <head>
     <title>ShopKMP API</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+    <link rel="stylesheet" href="/swagger-ui/swagger-ui.css">
 </head>
 <body>
     <div id="swagger-ui"></div>
-    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+    <script src="/swagger-ui/swagger-ui-bundle.js"></script>
     <script>
         SwaggerUIBundle({
             url: '/openapi.json',
@@ -347,28 +403,232 @@ private val openApiSpecJson = """
   "openapi": "3.0.3",
   "info": { "title": "ShopKMP API", "version": "1.0.0" },
   "servers": [{ "url": "/api/v1" }],
+  "security": [{ "bearerAuth": [] }],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "traceId": { "type": "string" },
+          "details": { "type": "object", "additionalProperties": { "type": "string" } }
+        }
+      },
+      "ApiErrorResponse": {
+        "type": "object",
+        "properties": { "error": { "${'\$'}ref": "#/components/schemas/ApiError" } }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": ["email", "password", "fullName", "phone"],
+        "properties": {
+          "email": { "type": "string", "format": "email" },
+          "password": { "type": "string", "minLength": 8 },
+          "fullName": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "phone": { "type": "string", "example": "+79130000000" }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string" },
+          "password": { "type": "string" }
+        }
+      },
+      "TokenResponse": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string" },
+          "accessToken": { "type": "string" },
+          "refreshToken": { "type": "string" },
+          "expiresIn": { "type": "integer" }
+        }
+      },
+      "UserDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "email": { "type": "string" },
+          "fullName": { "type": "string" },
+          "phone": { "type": "string" },
+          "avatarUrl": { "type": "string", "nullable": true },
+          "defaultAddressId": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string" }
+        }
+      },
+      "ProductSummaryDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "categoryId": { "type": "string" },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "price": { "type": "string" },
+          "discountPrice": { "type": "string", "nullable": true },
+          "stock": { "type": "integer" },
+          "rating": { "type": "number", "nullable": true },
+          "imageUrls": { "type": "array", "items": { "type": "string" } },
+          "reviewsCount": { "type": "integer" }
+        }
+      },
+      "ProductDto": {
+        "allOf": [
+          { "${'\$'}ref": "#/components/schemas/ProductSummaryDto" },
+          { "type": "object", "properties": { "isActive": { "type": "boolean" } } }
+        ]
+      },
+      "OrderDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "number": { "type": "integer" },
+          "userId": { "type": "string" },
+          "status": { "type": "string", "enum": ["CREATED", "PAID", "ASSEMBLING", "DELIVERING", "COMPLETED", "CANCELLED"] },
+          "items": { "type": "array", "items": { "${'\$'}ref": "#/components/schemas/OrderItemDto" } },
+          "totalAmount": { "type": "string" },
+          "deliveryAddressId": { "type": "string" },
+          "paymentId": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string" },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "OrderItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": { "type": "string" },
+          "productName": { "type": "string" },
+          "quantity": { "type": "integer" },
+          "priceSnapshot": { "type": "string" }
+        }
+      },
+      "CartDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "items": { "type": "array", "items": { "${'\$'}ref": "#/components/schemas/CartItemDto" } },
+          "totalAmount": { "type": "string" },
+          "updatedAt": { "type": "string" }
+        }
+      },
+      "CartItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": { "type": "string" },
+          "productName": { "type": "string" },
+          "quantity": { "type": "integer" },
+          "priceSnapshot": { "type": "string" },
+          "imageUrl": { "type": "string", "nullable": true },
+          "isAvailable": { "type": "boolean" }
+        }
+      },
+      "AddressDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "city": { "type": "string" },
+          "street": { "type": "string" },
+          "house": { "type": "string" },
+          "apartment": { "type": "string" },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "PaymentDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "orderId": { "type": "string" },
+          "method": { "type": "string", "enum": ["CARD", "SBP", "ON_DELIVERY"] },
+          "status": { "type": "string", "enum": ["PENDING", "AUTHORIZED", "CAPTURED", "FAILED", "REFUNDED", "CANCELLED"] },
+          "amount": { "type": "string" },
+          "transactionId": { "type": "string", "nullable": true }
+        }
+      },
+      "ReviewDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "authorName": { "type": "string" },
+          "productId": { "type": "string" },
+          "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "text": { "type": "string" },
+          "createdAt": { "type": "string" }
+        }
+      },
+      "CategoryDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "parentId": { "type": "string", "nullable": true },
+          "iconUrl": { "type": "string" },
+          "sortOrder": { "type": "integer" }
+        }
+      },
+      "PageResponse": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "items": {} },
+          "page": { "type": "integer" },
+          "size": { "type": "integer" },
+          "totalPages": { "type": "integer" },
+          "totalItems": { "type": "integer" }
+        }
+      }
+    }
+  },
   "paths": {
-    "/auth/register": { "post": { "summary": "Register user", "tags": ["Auth"] } },
-    "/auth/login": { "post": { "summary": "Login", "tags": ["Auth"] } },
-    "/auth/refresh": { "post": { "summary": "Refresh token", "tags": ["Auth"] } },
-    "/auth/logout": { "post": { "summary": "Logout", "tags": ["Auth"] } },
-    "/auth/session": { "get": { "summary": "Get session", "tags": ["Auth"] } },
-    "/auth/pin": { "post": { "summary": "Set PIN", "tags": ["PIN"] } },
-    "/auth/pin/login": { "post": { "summary": "Login by PIN", "tags": ["PIN"] } },
-    "/auth/pin/devices": { "get": { "summary": "List PIN devices", "tags": ["PIN"] } },
-    "/users/me": { "get": { "summary": "Get profile", "tags": ["Users"] }, "put": { "summary": "Update profile", "tags": ["Users"] } },
-    "/users/me/avatar": { "put": { "summary": "Upload avatar", "tags": ["Users"] } },
-    "/users/me/change-password": { "post": { "summary": "Change password", "tags": ["Users"] } },
-    "/categories": { "get": { "summary": "List categories", "tags": ["Catalog"] } },
-    "/products": { "get": { "summary": "List products", "tags": ["Catalog"] } },
-    "/products/search": { "get": { "summary": "Search products", "tags": ["Catalog"] } },
-    "/products/popular": { "get": { "summary": "Popular products", "tags": ["Catalog"] } },
-    "/cart": { "get": { "summary": "Get cart", "tags": ["Cart"] } },
-    "/orders": { "post": { "summary": "Create order", "tags": ["Orders"] }, "get": { "summary": "List orders", "tags": ["Orders"] } },
-    "/orders/{id}/status": { "post": { "summary": "Transition order status (admin)", "tags": ["Orders"] } },
-    "/addresses": { "get": { "summary": "List addresses", "tags": ["Addresses"] }, "post": { "summary": "Create address", "tags": ["Addresses"] } },
-    "/reviews/{id}": { "delete": { "summary": "Delete review", "tags": ["Reviews"] } },
-    "/payments/webhook": { "post": { "summary": "Payment webhook", "tags": ["Payments"] } }
+    "/auth/register": {
+      "post": {
+        "summary": "Register user",
+        "tags": ["Auth"],
+        "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/RegisterRequest" } } } },
+        "responses": { "201": { "description": "Created", "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/TokenResponse" } } } }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Login",
+        "tags": ["Auth"],
+        "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/LoginRequest" } } } },
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/TokenResponse" } } } }, "401": { "description": "Unauthorized" } }
+      }
+    },
+    "/auth/refresh": { "post": { "summary": "Refresh token", "tags": ["Auth"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" } } } },
+    "/auth/logout": { "post": { "summary": "Logout", "tags": ["Auth"], "responses": { "204": { "description": "No Content" }, "401": { "description": "Unauthorized" } } } },
+    "/auth/session": { "get": { "summary": "Get session", "tags": ["Auth"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" } } } },
+    "/auth/pin": { "post": { "summary": "Set PIN", "tags": ["PIN"], "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } } },
+    "/auth/pin/login": { "post": { "summary": "Login by PIN", "tags": ["PIN"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" }, "423": { "description": "Locked" } } } },
+    "/auth/pin/devices": { "get": { "summary": "List PIN devices", "tags": ["PIN"], "responses": { "200": { "description": "OK" } } } },
+    "/users/me": {
+      "get": { "summary": "Get profile", "tags": ["Users"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/UserDto" } } } }, "401": { "description": "Unauthorized" } } },
+      "put": { "summary": "Update profile", "tags": ["Users"], "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" } } }
+    },
+    "/users/me/avatar": { "put": { "summary": "Upload avatar", "tags": ["Users"], "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" }, "413": { "description": "Payload Too Large" } } } },
+    "/users/me/change-password": { "post": { "summary": "Change password", "tags": ["Users"], "responses": { "204": { "description": "No Content" }, "400": { "description": "Bad Request" } } } },
+    "/categories": { "get": { "summary": "List categories", "tags": ["Catalog"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "${'\$'}ref": "#/components/schemas/CategoryDto" } } } } } } } },
+    "/products": { "get": { "summary": "List products", "tags": ["Catalog"], "parameters": [{ "name": "page", "in": "query", "schema": { "type": "integer" } }, { "name": "size", "in": "query", "schema": { "type": "integer" } }], "responses": { "200": { "description": "OK" } } } },
+    "/products/search": { "get": { "summary": "Search products", "tags": ["Catalog"], "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } } },
+    "/products/popular": { "get": { "summary": "Popular products", "tags": ["Catalog"], "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer" } }], "responses": { "200": { "description": "OK" } } } },
+    "/cart": { "get": { "summary": "Get cart", "tags": ["Cart"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/CartDto" } } } } } } },
+    "/orders": {
+      "post": { "summary": "Create order", "tags": ["Orders"], "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } },
+      "get": { "summary": "List orders", "tags": ["Orders"], "responses": { "200": { "description": "OK" } } }
+    },
+    "/orders/{id}/status": { "post": { "summary": "Transition order status (admin)", "tags": ["Orders"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "409": { "description": "Conflict" } } } },
+    "/addresses": {
+      "get": { "summary": "List addresses", "tags": ["Addresses"], "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Create address", "tags": ["Addresses"], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/AddressDto" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } }
+    },
+    "/reviews/{id}": { "delete": { "summary": "Delete review", "tags": ["Reviews"], "responses": { "204": { "description": "No Content" }, "403": { "description": "Forbidden" } } } },
+    "/payments/webhook": { "post": { "summary": "Payment webhook", "tags": ["Payments"], "responses": { "204": { "description": "No Content" }, "409": { "description": "Conflict" } } } }
   }
 }
 """.trimIndent()

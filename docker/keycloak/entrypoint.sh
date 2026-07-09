@@ -6,6 +6,7 @@ KC_HTTPS_KEY="${KC_HTTPS_CERTIFICATE_KEY_FILE:-/opt/keycloak/conf/server.key.pem
 KC_HTTPS_PORT="${KC_HTTPS_PORT:-8443}"
 CLIENT_SECRET="${KEYCLOAK_CLIENT_SECRET:?KEYCLOAK_CLIENT_SECRET must be set}"
 ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD must be set}"
+REALM_ADMIN_PASSWORD="${KEYCLOAK_REALM_ADMIN_PASSWORD:?KEYCLOAK_REALM_ADMIN_PASSWORD must be set}"
 ADMIN_USER="${KEYCLOAK_ADMIN:-admin}"
 
 echo "Generating self-signed TLS certificate for Keycloak..."
@@ -24,6 +25,7 @@ mkdir -p /opt/keycloak/data/import
 sed \
   -e "s|\${KEYCLOAK_CLIENT_SECRET}|${CLIENT_SECRET}|g" \
   -e "s|\${KEYCLOAK_ADMIN_PASSWORD}|${ADMIN_PASSWORD}|g" \
+  -e "s|\${KEYCLOAK_REALM_ADMIN_PASSWORD}|${REALM_ADMIN_PASSWORD}|g" \
   "$REALM_TEMPLATE" > "$REALM_WORKING"
 
 echo "Starting Keycloak in production mode with realm import..."

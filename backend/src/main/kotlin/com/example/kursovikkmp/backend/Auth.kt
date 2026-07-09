@@ -45,9 +45,13 @@ internal class TokenService {
         timer.scheduleAtFixedRate(
             object : java.util.TimerTask() {
                 override fun run() {
-                    val now = Instant.now()
-                    accessTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
-                    refreshTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
+                    runCatching {
+                        val now = Instant.now()
+                        accessTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
+                        refreshTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
+                    }.onFailure { error ->
+                        System.err.println("TokenService cleanup failed: ${error.message}")
+                    }
                 }
             },
             cleanupInterval,

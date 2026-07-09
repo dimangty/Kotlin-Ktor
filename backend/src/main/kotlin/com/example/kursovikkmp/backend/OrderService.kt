@@ -1,0 +1,228 @@
+package com.example.kursovikkmp.backend
+
+import io.ktor.http.HttpStatusCode
+import java.math.BigDecimal
+import java.time.Instant
+import kotlin.math.ceil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.coalesce
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.transactions.transaction
+
+internal class OrderService {
+    suspend fun createOrder(userId: String, request: CreateOrderRequest): OrderDto = withContext(Dispatchers.IO) {
+        transaction {
+            val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.forUpdate().toList()
+            if (cartItems.isEmpty()) {
+                throw ApiException(HttpStatusCode.BadRequest, "CART_IS_EMPTY", "Cart is empty")
+            }
+            val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(request.deliveryAddressId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+            if (address[AddressesTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+            }
+
+            val sortedProductIds = cartItems.map { it[CartItemsTable.productId] }.distinct()
+                .sortedBy { it.toString() }
+            val productsById = LinkedHashMap<java.util.UUID, org.jetbrains.exposed.sql.ResultRow>()
+            sortedProductIds.forEach { pid ->
+                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq pid }.forUpdate().singleOrNull()
+                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+                if (!productRow[ProductsTable.isActive]) {
+                    throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
+                }
+                productsById[pid] = productRow
+            }
+
+            val orderItems = cartItems.map { row ->
+                val productId = row[CartItemsTable.productId]
+                val productRow = productsById[productId]
+                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+                val stock = productRow[ProductsTable.stock]
+                val quantity = row[CartItemsTable.quantity]
+                if (stock < quantity) {
+                    throw ApiException(
+                        HttpStatusCode.Conflict,
+                        "OUT_OF_STOCK",
+                        "Item ${productRow[ProductsTable.name]} is out of stock",
+                        mapOf("items" to productId.toString()),
+                    )
+                }
+                val price = productRow[ProductsTable.discountPrice] ?: productRow[ProductsTable.price]
+                ProductsTable.update({ ProductsTable.id eq productId }) {
+                    it[ProductsTable.stock] = stock - quantity
+                }
+                OrderItemDto(productId.toString(), productRow[ProductsTable.name], quantity, price)
+            }
+
+            val orderId = uuid()
+            val paymentId = uuid()
+            val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
+            val orderNumber = exec("SELECT NEXTVAL('order_number_seq')") { rs ->
+                rs.next()
+                rs.getInt(1)
+            } ?: throw ApiException(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Failed to generate order number")
+            OrdersTable.insert {
+                it[OrdersTable.id] = uuidFrom(orderId)
+                it[OrdersTable.number] = orderNumber
+                it[OrdersTable.userId] = uuidFrom(userId)
+                it[OrdersTable.status] = OrderStatus.CREATED.name
+                it[OrdersTable.totalAmount] = total
+                it[OrdersTable.deliveryAddressId] = uuidFrom(request.deliveryAddressId)
+                it[OrdersTable.paymentId] = null
+                it[OrdersTable.createdAt] = nowInstant()
+                it[OrdersTable.comment] = request.comment
+            }
+            orderItems.forEach { item ->
+                OrderItemsTable.insert {
+                    it[OrderItemsTable.orderId] = uuidFrom(orderId)
+                    it[OrderItemsTable.productId] = uuidFrom(item.productId)
+                    it[OrderItemsTable.productName] = item.productName
+                    it[OrderItemsTable.quantity] = item.quantity
+                    it[OrderItemsTable.priceSnapshot] = item.priceSnapshot
+                }
+            }
+            PaymentsTable.insert {
+                it[PaymentsTable.id] = uuidFrom(paymentId)
+                it[PaymentsTable.orderId] = uuidFrom(orderId)
+                it[PaymentsTable.userId] = uuidFrom(userId)
+                it[PaymentsTable.method] = request.paymentMethod.name
+                it[PaymentsTable.status] = PaymentStatus.PENDING.name
+                it[PaymentsTable.amount] = total
+                it[PaymentsTable.transactionId] = null
+            }
+            OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
+                it[OrdersTable.paymentId] = uuidFrom(paymentId)
+            }
+            CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
+            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+        }
+    }
+
+    suspend fun listOrders(userId: String, page: Int, size: Int, status: String?): PageResponse<OrderDto> = withContext(Dispatchers.IO) {
+        transaction {
+            val safePage = page.coerceAtLeast(0)
+            val safeSize = size.coerceIn(1, 100)
+            val statusFilter = status?.let { runCatching { OrderStatus.valueOf(it) }.getOrNull() }
+            var query = OrdersTable.selectAll().where { OrdersTable.userId eq uuidFrom(userId) }
+            if (statusFilter != null) {
+                query = query.andWhere { OrdersTable.status eq statusFilter.name }
+            }
+            val totalItems = query.count()
+            val sorted = query.orderBy(OrdersTable.createdAt to SortOrder.DESC)
+            val rows = sorted.limit(safeSize).offset((safePage * safeSize).toLong()).toList()
+            val items = rows.toOrderDtos()
+            val totalPages = if (totalItems == 0L) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
+            PageResponse(items, safePage, safeSize, totalPages, totalItems.toInt())
+        }
+    }
+
+    suspend fun getOrder(userId: String, orderId: String): OrderDto = withContext(Dispatchers.IO) {
+        transaction {
+            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
+            if (row[OrdersTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ORDER_FORBIDDEN", "Order belongs to another user")
+            }
+            row.toOrderDto()
+        }
+    }
+
+    suspend fun cancelOrder(userId: String, orderId: String): OrderDto = withContext(Dispatchers.IO) {
+        transaction {
+            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.forUpdate().singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
+            if (row[OrdersTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ORDER_FORBIDDEN", "Order belongs to another user")
+            }
+            val currentStatus = OrderStatus.valueOf(row[OrdersTable.status])
+            if (currentStatus != OrderStatus.CREATED && currentStatus != OrderStatus.PAID) {
+                throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
+            }
+            val updated = OrdersTable.update({
+                (OrdersTable.id eq uuidFrom(orderId)) and
+                    (OrdersTable.status inList listOf(OrderStatus.CREATED.name, OrderStatus.PAID.name))
+            }) {
+                it[OrdersTable.status] = OrderStatus.CANCELLED.name
+            }
+            if (updated == 0) {
+                throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
+            }
+            returnOrderStock(orderId)
+            row[OrdersTable.paymentId]?.let { paymentId ->
+                val paymentRow = PaymentsTable.selectAll().where { PaymentsTable.id eq paymentId }.singleOrNull()
+                if (paymentRow != null) {
+                    val paymentStatus = PaymentStatus.valueOf(paymentRow[PaymentsTable.status])
+                    val nextPaymentStatus = if (paymentStatus == PaymentStatus.CAPTURED || paymentStatus == PaymentStatus.AUTHORIZED) {
+                        PaymentStatus.REFUNDED
+                    } else {
+                        PaymentStatus.CANCELLED
+                    }
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = nextPaymentStatus.name
+                    }
+                }
+            }
+            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+        }
+    }
+
+    suspend fun transitionOrderStatus(orderId: String, newStatus: OrderStatus): OrderDto = withContext(Dispatchers.IO) {
+        transaction {
+            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.forUpdate().singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
+            val currentStatus = OrderStatus.valueOf(row[OrdersTable.status])
+            val allowedNext = when (currentStatus) {
+                OrderStatus.PAID -> OrderStatus.ASSEMBLING
+                OrderStatus.ASSEMBLING -> OrderStatus.DELIVERING
+                OrderStatus.DELIVERING -> OrderStatus.COMPLETED
+                else -> null
+            }
+            if (newStatus != allowedNext) {
+                throw ApiException(HttpStatusCode.Conflict, "INVALID_STATUS_TRANSITION", "Cannot transition from $currentStatus to $newStatus")
+            }
+            OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
+                it[OrdersTable.status] = newStatus.name
+            }
+            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+        }
+    }
+
+    suspend fun cancelExpiredOrders(olderThanMinutes: Int): Int = withContext(Dispatchers.IO) {
+        transaction {
+            val cutoff = Instant.now().minusSeconds(olderThanMinutes * 60L)
+            val expiredRows = OrdersTable.selectAll()
+                .where {
+                    (OrdersTable.status eq OrderStatus.CREATED.name) and
+                        (OrdersTable.createdAt less cutoff)
+                }
+                .forUpdate()
+                .toList()
+            expiredRows.forEach { row ->
+                val orderId = row[OrdersTable.id]
+                OrdersTable.update({ OrdersTable.id eq orderId }) {
+                    it[OrdersTable.status] = OrderStatus.CANCELLED.name
+                }
+                returnOrderStock(orderId.toString())
+                row[OrdersTable.paymentId]?.let { paymentId ->
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
+                    }
+                }
+            }
+            expiredRows.size
+        }
+    }
+
+    fun returnOrderStock(orderId: String) {
+        OrderItemsTable.selectAll().where { OrderItemsTable.orderId eq uuidFrom(orderId) }.forEach { itemRow ->
+            val productRow = ProductsTable.selectAll().where { ProductsTable.id eq itemRow[OrderItemsTable.productId] }.forUpdate().single()
+            val restoredStock = productRow[ProductsTable.stock] + itemRow[OrderItemsTable.quantity]
+            ProductsTable.update({ ProductsTable.id eq itemRow[OrderItemsTable.productId] }) {
+                it[ProductsTable.stock] = restoredStock
+            }
+        }
+    }
+}

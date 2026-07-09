@@ -295,12 +295,10 @@ internal fun Route.paymentRoutes(store: ShopStore) {
         }
         post("/webhook") {
             val body = call.receiveText()
-            val webhookId = verifyWebhookSignature(call, body, store)
-            try {
-                store.paymentWebhook(webhookJson.decodeFromString(body))
-            } catch (e: Exception) {
-                store.removeWebhookNonce(webhookId)
-                throw e
+            val webhookId = validateWebhookSignature(call, body)
+            val processed = store.paymentWebhookAtomic(webhookJson.decodeFromString(body), webhookId)
+            if (!processed) {
+                throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
             }
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
@@ -351,7 +349,7 @@ private fun webhookSecret(): String? = System.getenv("PAYMENT_WEBHOOK_SECRET")?.
 
 private val webhookMaxAgeSeconds = 300L
 
-private suspend fun verifyWebhookSignature(call: ApplicationCall, body: String, store: ShopStore): String {
+private suspend fun validateWebhookSignature(call: ApplicationCall, body: String): String {
     val secret = webhookSecret()
         ?: throw ApiException(
             HttpStatusCode.InternalServerError,
@@ -372,9 +370,6 @@ private suspend fun verifyWebhookSignature(call: ApplicationCall, body: String, 
     val expected = hmacSha256Hex(secret, signedPayload)
     if (!MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), provided.trim().toByteArray(Charsets.UTF_8))) {
         throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "Webhook signature is invalid")
-    }
-    if (!store.markWebhookProcessed(webhookId)) {
-        throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
     }
     return webhookId
 }
