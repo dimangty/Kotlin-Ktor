@@ -23,6 +23,9 @@ internal class ShopStore {
     private val keycloak = KeycloakAuthBackend.fromEnvironment()
     private val localAuthEnabled = authBackendMode() == "local"
     private val sessions = TokenService()
+    @Volatile private var categoryTreeCache: Pair<Instant, Map<String, Set<String>>>? = null
+    private val categoryTreeTtlSeconds = 300L
+    private val categoryTreeLock = Any()
 
     suspend fun register(request: RegisterRequest): TokenResponse = withContext(Dispatchers.IO) {
         validateEmail(request.email)
@@ -95,12 +98,15 @@ internal class ShopStore {
     }
 
     suspend fun login(request: LoginRequest): TokenResponse = withContext(Dispatchers.IO) {
-        val user = transaction {
-            val row = UsersTable.selectAll().where { UsersTable.email eq request.email.trim().lowercase() }.singleOrNull()
-            row?.toUserRecord() ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+        keycloak?.let {
+            return@withContext it.login(request, uuid())
         }
-        keycloak?.let { return@withContext it.login(request, user.id) }
         requireConfiguredAuthBackend()
+        val user = transaction {
+            UsersTable.selectAll().where { UsersTable.email eq request.email.trim().lowercase() }
+                .singleOrNull()?.toUserRecord()
+                ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+        }
         if (!Passwords.verify(request.password, user.passwordHash)) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
         }
@@ -221,6 +227,7 @@ internal class ShopStore {
     }
 
     suspend fun updateAvatar(userId: String, avatarUrl: String): UserDto = withContext(Dispatchers.IO) {
+        validateAvatarUrl(avatarUrl)
         transaction {
             UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
                 it[UsersTable.avatarUrl] = avatarUrl.trim()
@@ -476,7 +483,7 @@ internal class ShopStore {
     suspend fun popularProducts(limit: Int): List<ProductSummaryDto> = withContext(Dispatchers.IO) {
         transaction {
             val limitSafe = limit.coerceIn(1, 50)
-            val thirtyDaysAgo = Instant.now().minusSeconds(30 * 86400L)
+            val thirtyDaysAgo = Instant.now().minusSeconds(30L * 86400L)
             val salesMap = (OrderItemsTable innerJoin OrdersTable)
                 .select(OrderItemsTable.productId, OrderItemsTable.quantity.sum())
                 .where {
@@ -487,11 +494,13 @@ internal class ShopStore {
                 .associate { row ->
                     row[OrderItemsTable.productId] to (row[OrderItemsTable.quantity.sum()]?.toInt() ?: 0)
                 }
-            val allActive = ProductsTable.selectAll()
+            val candidates = ProductsTable.selectAll()
                 .where { ProductsTable.isActive eq true }
+                .orderBy(ProductsTable.soldLast30Days to SortOrder.DESC)
+                .limit(limitSafe * 3)
                 .toList()
                 .toProductRecords()
-            val sorted = allActive.sortedByDescending { product ->
+            val sorted = candidates.sortedByDescending { product ->
                 salesMap[java.util.UUID.fromString(product.id)] ?: product.soldLast30Days
             }.take(limitSafe)
             sorted.map { it.toSummaryDto() }
@@ -537,6 +546,7 @@ internal class ShopStore {
                     (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
                 }) {
                     it[CartItemsTable.quantity] = nextQuantity
+                    it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
                 }
             } else {
                 try {
@@ -544,6 +554,7 @@ internal class ShopStore {
                         it[CartItemsTable.userId] = uuidFrom(userId)
                         it[CartItemsTable.productId] = uuidFrom(request.productId)
                         it[CartItemsTable.quantity] = nextQuantity
+                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
                     }
                 } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
                     val currentRow = CartItemsTable.selectAll().where {
@@ -557,6 +568,7 @@ internal class ShopStore {
                         (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
                     }) {
                         it[CartItemsTable.quantity] = mergedQuantity
+                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
                     }
                 }
             }
@@ -587,12 +599,14 @@ internal class ShopStore {
                         (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
                     }) {
                         it[CartItemsTable.quantity] = request.quantity
+                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
                     }
                 } else {
                     CartItemsTable.insert {
                         it[CartItemsTable.userId] = uuidFrom(userId)
                         it[CartItemsTable.productId] = uuidFrom(productId)
                         it[CartItemsTable.quantity] = request.quantity
+                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
                     }
                 }
             }
@@ -617,7 +631,7 @@ internal class ShopStore {
 
     suspend fun createOrder(userId: String, request: CreateOrderRequest): OrderDto = withContext(Dispatchers.IO) {
         transaction {
-            val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.toList()
+            val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.forUpdate().toList()
             if (cartItems.isEmpty()) {
                 throw ApiException(HttpStatusCode.BadRequest, "CART_IS_EMPTY", "Cart is empty")
             }
@@ -627,13 +641,22 @@ internal class ShopStore {
                 throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
             }
 
-            val orderItems = cartItems.map { row ->
-                val productId = row[CartItemsTable.productId].toString()
-                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.forUpdate().singleOrNull()
+            val sortedProductIds = cartItems.map { it[CartItemsTable.productId] }.distinct()
+                .sortedBy { it.toString() }
+            val productsById = LinkedHashMap<java.util.UUID, org.jetbrains.exposed.sql.ResultRow>()
+            sortedProductIds.forEach { pid ->
+                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq pid }.forUpdate().singleOrNull()
                     ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
                 if (!productRow[ProductsTable.isActive]) {
                     throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
                 }
+                productsById[pid] = productRow
+            }
+
+            val orderItems = cartItems.map { row ->
+                val productId = row[CartItemsTable.productId]
+                val productRow = productsById[productId]
+                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
                 val stock = productRow[ProductsTable.stock]
                 val quantity = row[CartItemsTable.quantity]
                 if (stock < quantity) {
@@ -641,14 +664,14 @@ internal class ShopStore {
                         HttpStatusCode.Conflict,
                         "OUT_OF_STOCK",
                         "Item ${productRow[ProductsTable.name]} is out of stock",
-                        mapOf("items" to productId),
+                        mapOf("items" to productId.toString()),
                     )
                 }
                 val price = productRow[ProductsTable.discountPrice] ?: productRow[ProductsTable.price]
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
+                ProductsTable.update({ ProductsTable.id eq productId }) {
                     it[ProductsTable.stock] = stock - quantity
                 }
-                OrderItemDto(productId, productRow[ProductsTable.name], quantity, price)
+                OrderItemDto(productId.toString(), productRow[ProductsTable.name], quantity, price)
             }
 
             val orderId = uuid()
@@ -798,10 +821,12 @@ internal class ShopStore {
         transaction {
             val cutoff = Instant.now().minusSeconds(olderThanMinutes * 60L)
             val expiredRows = OrdersTable.selectAll()
-                .where { OrdersTable.status eq OrderStatus.CREATED.name }
+                .where {
+                    (OrdersTable.status eq OrderStatus.CREATED.name) and
+                        (OrdersTable.createdAt less cutoff)
+                }
                 .forUpdate()
                 .toList()
-                .filter { it[OrdersTable.createdAt].isBefore(cutoff) }
             expiredRows.forEach { row ->
                 val orderId = row[OrdersTable.id]
                 OrdersTable.update({ OrdersTable.id eq orderId }) {
@@ -914,16 +939,35 @@ internal class ShopStore {
                 throw ApiException(HttpStatusCode.Conflict, "INVALID_PAYMENT_STATUS", "Payment must be in PENDING status")
             }
             val method = PaymentMethod.valueOf(row[PaymentsTable.method])
-            val transactionId = if (method == PaymentMethod.ON_DELIVERY) "cash-${uuid()}" else "pay-${uuid()}"
-            PaymentsTable.update({ PaymentsTable.id eq uuidFrom(paymentId) }) {
-                it[PaymentsTable.status] = PaymentStatus.AUTHORIZED.name
-                it[PaymentsTable.transactionId] = transactionId
+            when (method) {
+                PaymentMethod.ON_DELIVERY -> {
+                    val transactionId = "cash-${uuid()}"
+                    PaymentsTable.update({ PaymentsTable.id eq uuidFrom(paymentId) }) {
+                        it[PaymentsTable.status] = PaymentStatus.CAPTURED.name
+                        it[PaymentsTable.transactionId] = transactionId
+                    }
+                    OrdersTable.update({ OrdersTable.id eq row[PaymentsTable.orderId] }) {
+                        it[OrdersTable.status] = OrderStatus.PAID.name
+                    }
+                    PaymentConfirmResponse(
+                        paymentId = paymentId,
+                        status = PaymentStatus.CAPTURED,
+                        paymentUrl = null,
+                    )
+                }
+                else -> {
+                    val transactionId = "pay-${uuid()}"
+                    PaymentsTable.update({ PaymentsTable.id eq uuidFrom(paymentId) }) {
+                        it[PaymentsTable.status] = PaymentStatus.AUTHORIZED.name
+                        it[PaymentsTable.transactionId] = transactionId
+                    }
+                    PaymentConfirmResponse(
+                        paymentId = paymentId,
+                        status = PaymentStatus.AUTHORIZED,
+                        paymentUrl = "https://payments.local/checkout/$paymentId",
+                    )
+                }
             }
-            PaymentConfirmResponse(
-                paymentId = paymentId,
-                status = PaymentStatus.AUTHORIZED,
-                paymentUrl = if (method == PaymentMethod.ON_DELIVERY) null else "https://payments.local/checkout/$paymentId",
-            )
         }
     }
 
@@ -986,17 +1030,16 @@ internal class ShopStore {
         }
     }
 
-    suspend fun cleanupExpiredWebhooks(olderThanSeconds: Long) = withContext(Dispatchers.IO) {
+    suspend fun cleanupExpiredWebhooks(olderThanSeconds: Long): Int = withContext(Dispatchers.IO) {
         transaction {
             val cutoff = Instant.now().minusSeconds(olderThanSeconds)
             val expired = ProcessedWebhooksTable.selectAll()
-                .toList()
-                .filter { it[ProcessedWebhooksTable.processedAt].isBefore(cutoff) }
-            expired.forEach { row ->
-                ProcessedWebhooksTable.deleteWhere {
-                    ProcessedWebhooksTable.webhookId eq row[ProcessedWebhooksTable.webhookId]
-                }
+                .where { ProcessedWebhooksTable.processedAt less cutoff }
+                .map { it[ProcessedWebhooksTable.webhookId] }
+            expired.forEach { id ->
+                ProcessedWebhooksTable.deleteWhere { ProcessedWebhooksTable.webhookId eq id }
             }
+            expired.size
         }
     }
 
@@ -1096,12 +1139,27 @@ internal class ShopStore {
     }
 
     private fun categoryWithDescendants(categoryId: String): Set<String> {
-        val allCategories = CategoriesTable.selectAll().map { it.toCategoryDto() }
-        val result = linkedSetOf(categoryId)
+        val now = Instant.now()
+        categoryTreeCache?.let { (exp, map) ->
+            if (now.isBefore(exp)) return map[categoryId] ?: setOf(categoryId)
+        }
+        return synchronized(categoryTreeLock) {
+            categoryTreeCache?.let { (exp, map) ->
+                if (now.isBefore(exp)) return@synchronized map[categoryId] ?: setOf(categoryId)
+            }
+            val all = CategoriesTable.selectAll().map { it.toCategoryDto() }
+            val descendants = all.associate { cat -> cat.id to computeDescendantSet(cat.id, all) }
+            categoryTreeCache = now.plusSeconds(categoryTreeTtlSeconds) to descendants
+            descendants[categoryId] ?: setOf(categoryId)
+        }
+    }
+
+    private fun computeDescendantSet(rootId: String, all: List<CategoryDto>): Set<String> {
+        val result = linkedSetOf(rootId)
         var changed = true
         while (changed) {
             changed = false
-            allCategories.filter { it.parentId in result && it.id !in result }.forEach {
+            all.filter { it.parentId in result && it.id !in result }.forEach {
                 result += it.id
                 changed = true
             }
@@ -1126,13 +1184,16 @@ internal class ShopStore {
                 val product = productsById[productId]
                 if (product != null && product[ProductsTable.isActive]) {
                     val name = product[ProductsTable.name]
-                    val salePrice = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
+                    val storedSnapshot = row[CartItemsTable.priceSnapshot]
+                    val salePrice = storedSnapshot
+                        ?: (product[ProductsTable.discountPrice] ?: product[ProductsTable.price])
                     CartItemDto(productId.toString(), name, row[CartItemsTable.quantity], salePrice, imagesByProduct[productId]?.firstOrNull())
                 } else {
                     val name = product?.let { it[ProductsTable.name] } ?: productId.toString()
-                    val price = product?.let { p ->
-                        p[ProductsTable.discountPrice] ?: p[ProductsTable.price]
-                    } ?: BigDecimal.ZERO
+                    val storedSnapshot = row[CartItemsTable.priceSnapshot]
+                    val price = storedSnapshot
+                        ?: product?.let { p -> p[ProductsTable.discountPrice] ?: p[ProductsTable.price] }
+                        ?: BigDecimal.ZERO
                     CartItemDto(productId.toString(), name, row[CartItemsTable.quantity], price,
                         product?.let { imagesByProduct[productId]?.firstOrNull() }, isAvailable = false)
                 }
@@ -1407,6 +1468,16 @@ private fun validatePin(pin: String) {
 
 private fun productImageUrl(fileName: String): String {
     return "/images/products/$fileName"
+}
+
+private val avatarUrlRegex = Regex("^/uploads/[A-Za-z0-9._/\\-]+$")
+
+private fun validateAvatarUrl(url: String) {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty() || trimmed.length > 512)
+        throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "avatarUrl is required and must not exceed 512 characters")
+    if (!avatarUrlRegex.matches(trimmed) || trimmed.contains("..") || trimmed.contains("\\"))
+        throw ApiException(HttpStatusCode.BadRequest, "INVALID_AVATAR_URL", "avatarUrl must be a relative /uploads/... path")
 }
 
 

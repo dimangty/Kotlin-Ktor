@@ -63,6 +63,7 @@ internal object CartItemsTable : Table("cart_items") {
     val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
     val productId = reference("product_id", ProductsTable.id, onDelete = ReferenceOption.CASCADE)
     val quantity = integer("quantity").default(0)
+    val priceSnapshot = decimal("price_snapshot", 12, 2).nullable()
     override val primaryKey = PrimaryKey(id)
     init {
         uniqueIndex("cart_items_user_product_idx", userId, productId)

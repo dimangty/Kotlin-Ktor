@@ -16,6 +16,8 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import java.time.Instant
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -861,6 +863,198 @@ class ApplicationTest {
 
     private suspend fun io.ktor.client.statement.HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
+
+    @Test
+    fun onDeliveryOrderReachesPaidOnConfirmAndCanBeCancelled() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"cod@example.com","password":"S3cret!pass","fullName":"COD User","phone":"+79130000500"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val address = client.postJson(
+            "/api/v1/addresses",
+            """{"city":"Moscow","street":"Tverskaya","house":"1","apartment":"1"}""",
+            accessToken,
+        )
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", accessToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"ON_DELIVERY"}""", accessToken)
+        assertEquals(HttpStatusCode.Created, order.status)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+        assertNotNull(orderId)
+
+        val confirm = client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.OK, confirm.status)
+        assertEquals("CAPTURED", confirm.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+        assertEquals(null, confirm.bodyJson().jsonObject["paymentUrl"]?.jsonPrimitive?.content)
+
+        val getOrder = client.get("/api/v1/orders/$orderId") { bearerAuth(accessToken) }
+        assertEquals("PAID", getOrder.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val cancel = client.post("/api/v1/orders/$orderId/cancel") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.OK, cancel.status)
+        assertEquals("CANCELLED", cancel.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val payment = client.get("/api/v1/payments/$paymentId") { bearerAuth(accessToken) }
+        assertEquals("REFUNDED", payment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun avatarJsonUrlRejectsExternalUrl() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avjson1@example.com","password":"S3cret!pass","fullName":"Av Json1","phone":"+79130000600"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val resp = client.put("/api/v1/users/me/avatar") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            setBody("""{"avatarUrl":"https://evil.com/x.png"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, resp.status)
+        assertEquals("INVALID_AVATAR_URL", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun avatarJsonUrlRejectsTraversal() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avjson2@example.com","password":"S3cret!pass","fullName":"Av Json2","phone":"+79130000601"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val resp = client.put("/api/v1/users/me/avatar") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            setBody("""{"avatarUrl":"/uploads/../etc/passwd"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, resp.status)
+        assertEquals("INVALID_AVATAR_URL", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun avatarJsonUrlRejectsJavascriptScheme() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avjson3@example.com","password":"S3cret!pass","fullName":"Av Json3","phone":"+79130000602"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val resp = client.put("/api/v1/users/me/avatar") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            setBody("""{"avatarUrl":"javascript:alert(1)"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, resp.status)
+    }
+
+    @Test
+    fun avatarJsonUrlAcceptsRelativeUploads() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avjson4@example.com","password":"S3cret!pass","fullName":"Av Json4","phone":"+79130000603"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val resp = client.put("/api/v1/users/me/avatar") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            setBody("""{"avatarUrl":"/uploads/users/testuser/avatar.png"}""")
+        }
+        assertEquals(HttpStatusCode.OK, resp.status)
+        assertEquals("/uploads/users/testuser/avatar.png", resp.bodyJson().jsonObject["avatarUrl"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun secondCreateOrderReturnsCartIsEmpty() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"m2order@example.com","password":"S3cret!pass","fullName":"M2 Order","phone":"+79130000700"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tverskaya","house":"1","apartment":"1"}""", accessToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", accessToken)
+        val order1 = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        assertEquals(HttpStatusCode.Created, order1.status)
+
+        val order2 = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        assertEquals(HttpStatusCode.BadRequest, order2.status)
+        assertEquals("CART_IS_EMPTY", order2.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun cartPreservesPriceSnapshot() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"l4cart@example.com","password":"S3cret!pass","fullName":"L4 Cart","phone":"+79130000701"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"
+        val first = client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", accessToken)
+        assertEquals(HttpStatusCode.OK, first.status)
+        val snapshot1 = first.bodyJson().jsonObject["items"]?.jsonArray?.first()?.jsonObject?.get("priceSnapshot")?.jsonPrimitive?.content
+        assertEquals("3490", snapshot1)
+
+        val updated = client.patch("/api/v1/cart/items/$productId") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            setBody("""{"quantity":2}""")
+        }
+        assertEquals(HttpStatusCode.OK, updated.status)
+        val snapshot2 = updated.bodyJson().jsonObject["items"]?.jsonArray?.first()?.jsonObject?.get("priceSnapshot")?.jsonPrimitive?.content
+        assertEquals("3490", snapshot2)
+    }
+
+    @Test
+    fun passwordHashIsArgon2id() {
+        val hash = Passwords.hash("S3cret!pass")
+        assertTrue(!hash.contains(":"))
+        assertTrue(Passwords.verify("S3cret!pass", hash))
+        assertTrue(!Passwords.verify("WrongPass1", hash))
+    }
+
+    @Test
+    fun passwordVerifyBackwardCompatPbkdf2() {
+        val salt = java.security.SecureRandom().run {
+            val s = ByteArray(16)
+            nextBytes(s)
+            s
+        }
+        val spec = PBEKeySpec("Leg@cyPW1!".toCharArray(), salt, 120_000, 256)
+        val hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val saltB64 = java.util.Base64.getEncoder().encodeToString(salt)
+        val hashB64 = java.util.Base64.getEncoder().encodeToString(hash)
+        val legacyPbkdf = "$saltB64:$hashB64"
+
+        assertTrue(Passwords.verify("Leg@cyPW1!", legacyPbkdf))
+        assertTrue(!Passwords.verify("WrongPW01", legacyPbkdf))
+    }
 
     private fun hmacHex(secret: String, body: String): String {
         val mac = Mac.getInstance("HmacSHA256")

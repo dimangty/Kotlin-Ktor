@@ -1,0 +1,1 @@
+ALTER TABLE cart_items ADD COLUMN IF NOT EXISTS price_snapshot DECIMAL(12, 2);
