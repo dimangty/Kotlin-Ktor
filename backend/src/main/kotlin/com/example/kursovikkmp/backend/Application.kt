@@ -22,10 +22,12 @@ import io.ktor.server.request.uri
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondFile
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.runBlocking
 import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
 import java.awt.Color
@@ -58,6 +60,42 @@ fun Application.module() {
     DatabaseFactory.init()
     val store = ShopStore()
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
+
+    val orderExpiryMinutes = System.getenv("ORDER_EXPIRY_MINUTES")?.toIntOrNull() ?: 15
+    val expiryIntervalMs = 60_000L
+    java.util.Timer("ExpiredOrderCleanup", true).apply {
+        scheduleAtFixedRate(
+            object : java.util.TimerTask() {
+                override fun run() {
+                    runCatching {
+                        runBlocking { store.cancelExpiredOrders(orderExpiryMinutes) }
+                    }.onFailure { error ->
+                        System.err.println("Expired order cleanup failed: ${error.message}")
+                    }
+                }
+            },
+            expiryIntervalMs,
+            expiryIntervalMs,
+        )
+    }
+
+    val webhookCleanupIntervalMs = 300_000L
+    val webhookTtlSeconds = 360L
+    java.util.Timer("WebhookCleanup", true).apply {
+        scheduleAtFixedRate(
+            object : java.util.TimerTask() {
+                override fun run() {
+                    runCatching {
+                        runBlocking { store.cleanupExpiredWebhooks(webhookTtlSeconds) }
+                    }.onFailure { error ->
+                        System.err.println("Webhook cleanup failed: ${error.message}")
+                    }
+                }
+            },
+            webhookCleanupIntervalMs,
+            webhookCleanupIntervalMs,
+        )
+    }
 
     install(ContentNegotiation) {
         json(appJson)
@@ -132,6 +170,12 @@ fun Application.module() {
                 return@get
             }
             call.respondFile(file.toFile())
+        }
+        get("/swagger") {
+            call.respondText(swaggerUiHtml, io.ktor.http.ContentType.Text.Html)
+        }
+        get("/openapi.json") {
+            call.respondText(openApiSpecJson, io.ktor.http.ContentType.Application.Json)
         }
 
         route("/api/v1") {
@@ -277,3 +321,54 @@ private object MockImages {
         }
     }
 }
+
+private val swaggerUiHtml = """
+<!DOCTYPE html>
+<html>
+<head>
+    <title>ShopKMP API</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+</head>
+<body>
+    <div id="swagger-ui"></div>
+    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+    <script>
+        SwaggerUIBundle({
+            url: '/openapi.json',
+            dom_id: '#swagger-ui',
+        });
+    </script>
+</body>
+</html>
+""".trimIndent()
+
+private val openApiSpecJson = """
+{
+  "openapi": "3.0.3",
+  "info": { "title": "ShopKMP API", "version": "1.0.0" },
+  "servers": [{ "url": "/api/v1" }],
+  "paths": {
+    "/auth/register": { "post": { "summary": "Register user", "tags": ["Auth"] } },
+    "/auth/login": { "post": { "summary": "Login", "tags": ["Auth"] } },
+    "/auth/refresh": { "post": { "summary": "Refresh token", "tags": ["Auth"] } },
+    "/auth/logout": { "post": { "summary": "Logout", "tags": ["Auth"] } },
+    "/auth/session": { "get": { "summary": "Get session", "tags": ["Auth"] } },
+    "/auth/pin": { "post": { "summary": "Set PIN", "tags": ["PIN"] } },
+    "/auth/pin/login": { "post": { "summary": "Login by PIN", "tags": ["PIN"] } },
+    "/auth/pin/devices": { "get": { "summary": "List PIN devices", "tags": ["PIN"] } },
+    "/users/me": { "get": { "summary": "Get profile", "tags": ["Users"] }, "put": { "summary": "Update profile", "tags": ["Users"] } },
+    "/users/me/avatar": { "put": { "summary": "Upload avatar", "tags": ["Users"] } },
+    "/users/me/change-password": { "post": { "summary": "Change password", "tags": ["Users"] } },
+    "/categories": { "get": { "summary": "List categories", "tags": ["Catalog"] } },
+    "/products": { "get": { "summary": "List products", "tags": ["Catalog"] } },
+    "/products/search": { "get": { "summary": "Search products", "tags": ["Catalog"] } },
+    "/products/popular": { "get": { "summary": "Popular products", "tags": ["Catalog"] } },
+    "/cart": { "get": { "summary": "Get cart", "tags": ["Cart"] } },
+    "/orders": { "post": { "summary": "Create order", "tags": ["Orders"] }, "get": { "summary": "List orders", "tags": ["Orders"] } },
+    "/orders/{id}/status": { "post": { "summary": "Transition order status (admin)", "tags": ["Orders"] } },
+    "/addresses": { "get": { "summary": "List addresses", "tags": ["Addresses"] }, "post": { "summary": "Create address", "tags": ["Addresses"] } },
+    "/reviews/{id}": { "delete": { "summary": "Delete review", "tags": ["Reviews"] } },
+    "/payments/webhook": { "post": { "summary": "Payment webhook", "tags": ["Payments"] } }
+  }
+}
+""".trimIndent()

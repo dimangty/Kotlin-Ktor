@@ -43,7 +43,7 @@ internal object ProductsTable : Table("products") {
     val price = decimal("price", 12, 2)
     val discountPrice = decimal("discount_price", 12, 2).nullable()
     val stock = integer("stock").default(0)
-    val rating = double("rating").default(0.0)
+    val rating = double("rating").nullable()
     val isActive = bool("is_active").default(true)
     val soldLast30Days = integer("sold_last_30_days").default(0)
     val createdAt = timestamp("created_at")
@@ -143,4 +143,10 @@ internal object DevicePinsTable : Table("device_pins") {
         uniqueIndex("device_pins_user_device_idx", userId, deviceId)
         uniqueIndex("device_pins_device_idx", deviceId)
     }
+}
+
+internal object ProcessedWebhooksTable : Table("processed_webhooks") {
+    val webhookId = varchar("webhook_id", 255)
+    val processedAt = timestamp("processed_at")
+    override val primaryKey = PrimaryKey(webhookId)
 }

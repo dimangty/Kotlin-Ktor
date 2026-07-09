@@ -12,7 +12,7 @@
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
-      "secret": "shopkmp_backend_secret",
+      "secret": "${KEYCLOAK_CLIENT_SECRET}",
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": true,
       "serviceAccountsEnabled": true,
@@ -34,7 +34,7 @@
             "logic": "POSITIVE",
             "decisionStrategy": "UNANIMOUS",
             "config": {
-              "roles": "[{\"id\":\"default-roles-shopkmp\",\"required\":true}]"
+              "roles": "[{\"id\":\"token-exchange\",\"required\":true}]"
             }
           },
           {
@@ -43,7 +43,7 @@
             "logic": "POSITIVE",
             "decisionStrategy": "UNANIMOUS",
             "config": {
-              "roles": "[{\"id\":\"default-roles-shopkmp\",\"required\":false}]"
+              "roles": "[{\"id\":\"token-exchange\",\"required\":false}]"
             }
           }
         ],
@@ -76,6 +76,10 @@
       {
         "name": "user",
         "description": "ShopKMP regular user"
+      },
+      {
+        "name": "token-exchange",
+        "description": "Allowed to perform token-exchange impersonation (backend service account only)"
       }
     ]
   },
@@ -99,11 +103,11 @@
       "credentials": [
         {
           "type": "password",
-          "value": "admin_secret",
+          "value": "${KEYCLOAK_ADMIN_PASSWORD}",
           "temporary": false
         }
       ],
-      "realmRoles": ["admin", "user"]
+      "realmRoles": ["admin", "user", "token-exchange"]
     }
   ]
 }

@@ -215,14 +215,20 @@ internal class KeycloakAuthBackend private constructor(
 
     internal suspend fun createKeycloakUser(request: RegisterRequest, userId: String) {
         val token = adminAccessToken()
+        val fullName = request.fullName.trim()
+        val parts = fullName.split(" ").filter { it.isNotBlank() }
+        val firstName = parts.dropLast(1).joinToString(" ").ifBlank { parts.firstOrNull() ?: fullName }
+        val lastName = parts.lastOrNull()?.takeIf { parts.size > 1 } ?: ""
+        val jsonLastName = if (lastName.isNotBlank()) """"lastName": "${json(lastName)}",""" else ""
         val body = """
             {
               "id": "${json(userId)}",
               "username": "${json(request.email.trim().lowercase())}",
               "email": "${json(request.email.trim().lowercase())}",
-              "firstName": "${json(request.fullName.trim())}",
+              "firstName": "${json(firstName)}",
+              $jsonLastName
               "enabled": true,
-              "emailVerified": true,
+              "emailVerified": false,
               "credentials": [
                 {
                   "type": "password",

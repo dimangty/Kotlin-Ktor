@@ -1,8 +1,8 @@
 # docker/backend/Dockerfile — соответствует пути из README
-# Реальная сборка идентична корневому Dockerfile (installDist, JDK 17)
+# Реальная сборка идентична корневому Dockerfile (installDist, JDK 21)
 # См. docs/api-deviations.md, раздел Infrastructure
 
-FROM gradle:8.14.3-jdk17 AS builder
+FROM gradle:8.14.3-jdk21 AS builder
 
 WORKDIR /workspace
 
@@ -15,7 +15,7 @@ COPY backend/ backend/
 
 RUN ./gradlew :backend:installDist --no-daemon
 
-FROM eclipse-temurin:17-jre-alpine
+FROM eclipse-temurin:21-jre-alpine
 
 RUN adduser -D -u 10001 app && \
     mkdir -p /var/log/shopkmp /var/uploads/shopkmp && \

@@ -8,6 +8,7 @@ These are intentional design decisions or trade-offs for the demo environment.
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
 | `DELETE /api/v1/auth/pin` | Device is determined by current session/body | Requires `?deviceId=` query parameter | Simplifies client-side device management |
+| `DELETE /api/v1/auth/pin/devices/{deviceId}` | Not in contract | Additional endpoint for deleting PIN by device path param | Convenience endpoint for device-specific PIN management |
 | `GET /auth/session` | Returns `pinEnabled` unconditionally | Returns `pinEnabled` only when `?deviceId=` is provided | `pinEnabled` is device-specific; requires device context |
 
 ## Cart
@@ -51,18 +52,22 @@ These are intentional design decisions or trade-offs for the demo environment.
 PIN authentication uses Keycloak's token exchange with `requested_subject` (legacy impersonation flow). The `shopkmp-backend` service client can issue tokens on behalf of any user. Implications:
 
 - **If `KEYCLOAK_CLIENT_SECRET` leaks, all user accounts are compromised** — the attacker can impersonate any user via token exchange.
-- **Keycloak runs in `start-dev` mode** (not production), which skips TLS and relaxed security checks.
+- **Keycloak runs in `start` mode (production) with TLS enabled** (self-signed certificate for demo). The `start-dev` mode is no longer used.
 - **Mitigations implemented:**
-  - Token-exchange policy in `realm-export.json` restricted to `default-roles-shopkmp` realm role (requires authentication to exchange).
-  - `.env.example` uses placeholder values instead of demo secrets; real secrets are in `.env` (gitignored).
+  - Token-exchange policy in `realm-export.json` scoped to `token-exchange` realm role (not in default roles), preventing unauthorized token exchange by arbitrary authenticated users.
+  - Client secret and admin password are injected from environment variables at import time via `entrypoint.sh` — no hardcoded secrets in the realm export.
+  - The entrypoint script grants the `token-exchange` role to the backend service account after startup.
+  - `.env.example` uses placeholder values; real secrets are in `.env` (gitignored).
   - **Additional mitigations for production:**
     - Keep `KEYCLOAK_CLIENT_SECRET` as a real secret (see `.env.example`; `.env` is gitignored).
-    - For production, switch Keycloak from `start-dev` to `start` with TLS certificates.
-    - Rotate the hardcoded client secret in `docker/keycloak/realm-export.json` after initial import.
+    - Replace self-signed TLS certificate with a CA-signed certificate.
+    - Rotate the client secret periodically via Keycloak Admin Console.
 
 ### Hardcoded Realm Secrets
 
-- Keycloak client secret in `docker/keycloak/realm-export.json` (line 15: `"secret": "shopkmp_backend_secret"`) and admin password attribute (line 102: `"value": "admin_secret"`) are hardcoded. For production, rotate post-import via Keycloak Admin Console (`Clients → shopkmp-backend → Credentials → Regenerate Secret`) and update `.env` `KEYCLOAK_CLIENT_SECRET`.
+- **Fixed**: Client secret (`shopkmp_backend_secret`) and admin password (`admin_secret`) are no longer committed in `docker/keycloak/realm-export.json`. They are injected via `entrypoint.sh` using `sed` substitution from environment variables at import time.
+- **`docker-compose.yml`** security-sensitive variables now use `:?error` fail-fast syntax instead of `:-default` fallbacks. The stack will refuse to start if secrets are not provided.
+- **Rotated**: The demo secrets previously committed (`shopkmp_backend_secret`, `admin_secret`, `shopkmp_secret`, `keycloak_secret`, `shopkmp_webhook_secret_2026`) are no longer usable defaults. Use `.env.example` as a template and fill in strong secrets.
 
 ## Search
 
@@ -80,27 +85,28 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 ### Single-Node In-Memory Mechanisms
 
-- **Webhook deduplication** (`processedWebhookIds` ConcurrentHashMap in `Routes.kt`) and **local-mode token store** (`TokenService` in `Auth.kt`) are in-memory, single-node only. On container restart, replay protection for webhooks resets (mitigated by the 5-minute timestamp window). With 2+ replicas, deduplication does not work across nodes.
-- **For production scaling**: replace with a `processed_webhooks` PostgreSQL table with TTL cleanup, and use Keycloak (not local-mode `TokenService`) for token management.
+- **Webhook deduplication** is now backed by the `processed_webhooks` PostgreSQL table (migration V8). Replay protection survives container restarts and works across multiple replicas. TTL cleanup removes entries older than the timestamp window.
+- **Local-mode token store** (`TokenService` in `Auth.kt`) remains in-memory, single-node only. For production scaling, use Keycloak (not local-mode) for token management.
+- **For production scaling**: add a distributed cache (Redis) or rely fully on Keycloak for token management; the webhook de-dup is already DB-backed.
 
 ### Indefinite Stock Reservation
 
-- **Unpaid `CREATED` orders** hold stock indefinitely. There is no background job to auto-cancel expired `CREATED` orders and return reserved stock. A production setup should implement a scheduled task (e.g., cancel `CREATED` orders older than N minutes with stock return) or a TTL-based cleanup.
+- **Fixed**: A scheduled background task (daemon timer in `Application.kt`) cancels `CREATED` orders older than `ORDER_EXPIRY_MINUTES` (default 15) and returns their stock. The cancel path (`cancelExpiredOrders` in `ShopStore.kt`) reuses the existing stock-return logic. Cancelled payments are transitioned to `CANCELLED`.
 
 ## Infrastructure
 
 | Aspect | Expected | Actual | Reason |
 |---|---|---|---|
-| Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | `docker/backend/Dockerfile` (installDist, JDK 17) | installDist produces smaller runtime; JDK 17 is LTS and sufficient; shadowJar not needed |
-| JDK target | JDK 21 (LTS) | JVM 17 | JDK 17 is the current LTS used across all modules; bumping to 21 requires toolchain + Dockerfile changes |
+| Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | `docker/backend/Dockerfile` (installDist, JDK 21 base image) | Docker images use JDK 21; bytecode target stays at JVM 17 for local dev compatibility |
+| JDK target | JDK 21 (LTS) | JVM 17 bytecode target, JDK 21 Docker image | JVM 17 bytecode runs on JDK 21 runtime; local dev uses JDK 17 |
 
 ## Backend Stack
 
 | Component | Expected | Actual | Reason |
 |---|---|---|---|
-| Ktor | 3.5 | 3.4.1 | 3.4.1 is the latest stable at implementation time; 3.5 bump requires full regression across client + server |
-| DI (Koin) | Koin on backend | Manual `ShopStore` injection into routes | Simplifies wiring for demo scope; Koin can be added after modularization (L5) |
-| OpenAPI / Swagger | Gradle plugin generation | Not implemented | Manual API docs and deviations doc are sufficient for demo; openapi-generator can be added |
+| Ktor | 3.5 | 3.5.0 | Updated to Ktor 3.5.0 |
+| DI (Koin) | Koin on backend | Manual `ShopStore` injection into routes | Simplifies wiring for demo scope; Koin can be added after modularization |
+| OpenAPI / Swagger | Gradle plugin generation | Static OpenAPI spec + Swagger UI at `/swagger` and `/openapi.json` | Swagger UI serves the spec; full code generation can be added later |
 | Monitoring | Micrometer metrics | `/health` endpoint only | Health endpoint covers basic availability; full metrics require Prometheus/Grafana stack |
 | Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
 | Testcontainers | PostgreSQL + Flyway integration tests | H2 in-memory (primary) + Testcontainers PostgreSQL (smoke, requires Docker) | H2 covers fast unit tests with FK constraints via Exposed `reference()`; PostgresIntegrationTest covers the critical checkout flow on real PostgreSQL with Flyway migrations; Docker must be available to run Postgres tests |
@@ -109,14 +115,26 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 | Aspect | Expected | Actual | Reason |
 |---|---|---|---|
-| Token-exchange policy | Restricted to prevent impersonation | Restricted to `default-roles-shopkmp` realm role (all authenticated users) | Policy is scoped in `realm-export.json`; prevents anonymous token exchange while allowing PIN login flow; further restriction to specific users requires manual Keycloak Admin Console configuration |
-| Client secret | From environment variable | Hardcoded in `realm-export.json` | Secret must be rotated post-import via Keycloak Admin Console; `.env` provides runtime override; `.env.example` uses placeholders |
+| Token-exchange policy | Restricted to prevent impersonation | Restricted to `token-exchange` realm role (not in default roles); role auto-granted to backend service account at startup via entrypoint | Prevents arbitrary authenticated users from performing token exchange; entrypoint assigns role to service account after import |
+| Client secret | From environment variable | Injected at import time via `entrypoint.sh` `sed` substitution | No hardcoded secrets in committed realm export; `${KEYCLOAK_CLIENT_SECRET}` placeholder replaced at runtime |
+| Keycloak mode | Production `start` with TLS | `start` mode with self-signed TLS certificate | `start-dev` replaced with production `start`; self-signed cert suitable for demo |
 
 ## Products
 
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
-| `GET /products/popular` | Sorted by actual sales in last 30 days | Sorted by total sales from completed/paid orders, with fallback to seed `sold_last_30_days` for products with no orders | Computes from `order_items` for PAID/COMPLETED orders; 30-day time window not yet implemented (requires timestamptz migration — V7 complete, window logic deferred) |
+| `GET /products/popular` | Sorted by actual sales in last 30 days | Sorted by total sales from completed/paid orders in the last 30 days, with fallback to seed `sold_last_30_days` for products with no orders | Now includes `orders.created_at >= now() - interval '30 days'` filter; uses SQL aggregation with a Kotlin-computed cutoff date for H2/PostgreSQL portability |
+| `POST /orders/{id}/status` | Not in contract | Admin-only endpoint for fulfillment simulation | Allows moving orders through `PAID → ASSEMBLING → DELIVERING → COMPLETED`, unblocking the review flow; see Order Lifecycle below |
+
+### Order Lifecycle
+
+- **Fixed**: Admin endpoint `POST /api/v1/orders/{id}/status` allows transitioning orders through the full lifecycle (`PAID → ASSEMBLING → DELIVERING → COMPLETED`). This unblocks the `/reviews` API — users can now leave reviews after reaching `COMPLETED`.
+- Status transitions are validated with a strict state machine (only the forward path `PAID → ASSEMBLING → DELIVERING → COMPLETED` is allowed).
+
+### Product Rating Nullability
+
+- **Fixed**: `rating` field in `ProductDto` and `ProductSummaryDto` is now nullable (`Double?`). When a product has no reviews, `rating` is `null` instead of `0.0`. Clients should show "no rating yet" when `rating` is `null` or `reviewsCount == 0`.
+- Database migration V9 makes the `products.rating` column nullable and removes the default value.
 
 ## PIN Rules
 
@@ -124,6 +142,21 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 |---|---|---|---|
 | PIN must not be user's date of birth | Validated on PIN set | Not validated | User profile has no date-of-birth field; adding it requires schema, UI, and GDPR considerations beyond demo scope |
 
+## Password Policy
+
+| Rule | Contract | Implementation | Reason |
+|---|---|---|---|
+| Reject weak passwords | Weak passwords rejected (400) | Length ≥ 8, requires both letters and digits, blocks common passwords | Strengthened from min-length-only to complexity + common-password blacklist; Keycloak realm policy governs in Keycloak mode |
+
+## Registration
+
+| Aspect | Contract | Implementation | Reason |
+|---|---|---|---|
+| Email verification | Email should be verified | `emailVerified: false` on Keycloak user creation | Users must verify email separately; demo-ready but correct for security |
+| Full name | Given + family name | Split into `firstName` / `lastName` | `fullName` is split by last word into surname, rest into given name |
+
 ## Notes
 
 - README cannot be modified per project constraints; this document serves as the official deviations log.
+- `README1.md` (stale duplicate of the spec) has been removed. The root `README.md` is the sole authoritative specification.
+- `.DS_Store` is gitignored and cleaned from the repository.

@@ -117,7 +117,7 @@ internal data class ProductDto(
     @Serializable(with = BigDecimalAsStringSerializer::class)
     val discountPrice: BigDecimal?,
     val stock: Int,
-    val rating: Double,
+    val rating: Double?,
     val imageUrls: List<String>,
     val isActive: Boolean,
     val reviewsCount: Int = 0,
@@ -134,7 +134,7 @@ internal data class ProductSummaryDto(
     @Serializable(with = BigDecimalAsStringSerializer::class)
     val discountPrice: BigDecimal?,
     val stock: Int,
-    val rating: Double,
+    val rating: Double?,
     val imageUrls: List<String>,
     val reviewsCount: Int = 0,
 )
@@ -262,6 +262,9 @@ internal data class ReviewDto(
 @Serializable
 internal data class CreateReviewRequest(val rating: Int, val text: String)
 
+@Serializable
+internal data class OrderStatusTransitionRequest(val status: OrderStatus)
+
 internal data class UserRecord(
     val id: String,
     val email: String,
@@ -284,7 +287,7 @@ internal data class ProductRecord(
     val price: BigDecimal,
     val discountPrice: BigDecimal?,
     val stock: Int,
-    val rating: Double,
+    val rating: Double?,
     val imageUrls: List<String>,
     val isActive: Boolean,
     val soldLast30Days: Int,

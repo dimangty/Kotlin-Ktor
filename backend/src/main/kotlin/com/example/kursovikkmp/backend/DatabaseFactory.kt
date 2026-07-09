@@ -51,7 +51,8 @@ internal object DatabaseFactory {
         }
 
         val user = System.getenv("POSTGRES_USER") ?: "shopkmp"
-        val dbPassword = System.getenv("POSTGRES_PASSWORD") ?: "shopkmp_secret"
+        val dbPassword = System.getenv("POSTGRES_PASSWORD")
+            ?: throw IllegalStateException("POSTGRES_PASSWORD must be set")
 
         // Flyway миграции — создаём схему по ERD из README.
         // Fail-fast: если миграция упала, приложение не стартует.
@@ -89,7 +90,7 @@ internal object DatabaseFactory {
         SchemaUtils.create(
             UsersTable, CategoriesTable, ProductsTable, ProductImagesTable,
             CartItemsTable, AddressesTable, OrdersTable, OrderItemsTable,
-            PaymentsTable, ReviewsTable, DevicePinsTable,
+            PaymentsTable, ReviewsTable, DevicePinsTable, ProcessedWebhooksTable,
         )
         exec("CREATE SEQUENCE IF NOT EXISTS order_number_seq START WITH 1042")
     }

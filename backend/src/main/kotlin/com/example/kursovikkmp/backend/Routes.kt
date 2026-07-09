@@ -249,6 +249,11 @@ internal fun Route.orderRoutes(store: ShopStore) {
             val user = call.requireUser(store)
             call.respond(store.getOrder(user.id, call.requiredPath("id")))
         }
+        post("/{id}/status") {
+            call.requireAdmin(store)
+            val request = call.receive<OrderStatusTransitionRequest>()
+            call.respond(store.transitionOrderStatus(call.requiredPath("id"), request.status))
+        }
         post("/{id}/cancel") {
             val user = call.requireUser(store)
             call.respond(store.cancelOrder(user.id, call.requiredPath("id")))
@@ -290,11 +295,11 @@ internal fun Route.paymentRoutes(store: ShopStore) {
         }
         post("/webhook") {
             val body = call.receiveText()
-            val webhookId = verifyWebhookSignature(call, body)
+            val webhookId = verifyWebhookSignature(call, body, store)
             try {
                 store.paymentWebhook(webhookJson.decodeFromString(body))
             } catch (e: Exception) {
-                processedWebhookIds.remove(webhookId)
+                store.removeWebhookNonce(webhookId)
                 throw e
             }
             call.respondWithStatus(HttpStatusCode.NoContent)
@@ -346,7 +351,7 @@ private fun webhookSecret(): String? = System.getenv("PAYMENT_WEBHOOK_SECRET")?.
 
 private val webhookMaxAgeSeconds = 300L
 
-private fun verifyWebhookSignature(call: ApplicationCall, body: String): String {
+private suspend fun verifyWebhookSignature(call: ApplicationCall, body: String, store: ShopStore): String {
     val secret = webhookSecret()
         ?: throw ApiException(
             HttpStatusCode.InternalServerError,
@@ -368,10 +373,9 @@ private fun verifyWebhookSignature(call: ApplicationCall, body: String): String 
     if (!MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), provided.trim().toByteArray(Charsets.UTF_8))) {
         throw ApiException(HttpStatusCode.Unauthorized, "INVALID_SIGNATURE", "Webhook signature is invalid")
     }
-    if (processedWebhookIds.putIfAbsent(webhookId, now) != null) {
+    if (!store.markWebhookProcessed(webhookId)) {
         throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
     }
-    rejectExpiredWebhookIds()
     return webhookId
 }
 
@@ -379,32 +383,6 @@ private fun hmacSha256Hex(secret: String, body: String): String {
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
     return mac.doFinal(body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-}
-
-private val processedWebhookIds = java.util.concurrent.ConcurrentHashMap<String, Long>()
-private val maxWebhookIds = 10_000
-private val webhookCleanupTimer by lazy {
-    val interval = webhookMaxAgeSeconds * 1000
-    java.util.Timer("WebhookId-cleanup", true).apply {
-        scheduleAtFixedRate(
-            object : java.util.TimerTask() {
-                override fun run() {
-                    val cutoff = Instant.now().epochSecond - webhookMaxAgeSeconds
-                    processedWebhookIds.entries.removeIf { (_, ts) -> ts < cutoff }
-                    if (processedWebhookIds.size > maxWebhookIds) {
-                        val oldest = processedWebhookIds.entries.sortedBy { it.value }.take(processedWebhookIds.size - maxWebhookIds / 2)
-                        oldest.forEach { processedWebhookIds.remove(it.key) }
-                    }
-                }
-            },
-            interval,
-            interval,
-        )
-    }
-}
-
-private fun rejectExpiredWebhookIds() {
-    webhookCleanupTimer
 }
 
 private fun saveAvatar(userId: String, fileName: String, data: ByteArray?) {

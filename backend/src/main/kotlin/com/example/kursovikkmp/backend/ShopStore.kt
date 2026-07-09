@@ -476,10 +476,12 @@ internal class ShopStore {
     suspend fun popularProducts(limit: Int): List<ProductSummaryDto> = withContext(Dispatchers.IO) {
         transaction {
             val limitSafe = limit.coerceIn(1, 50)
-            val salesByProduct = (OrderItemsTable innerJoin OrdersTable)
+            val thirtyDaysAgo = Instant.now().minusSeconds(30 * 86400L)
+            val salesMap = (OrderItemsTable innerJoin OrdersTable)
                 .select(OrderItemsTable.productId, OrderItemsTable.quantity.sum())
                 .where {
-                    OrdersTable.status inList listOf(OrderStatus.COMPLETED.name, OrderStatus.PAID.name)
+                    (OrdersTable.status inList listOf(OrderStatus.COMPLETED.name, OrderStatus.PAID.name)) and
+                        (OrdersTable.createdAt greaterEq thirtyDaysAgo)
                 }
                 .groupBy(OrderItemsTable.productId)
                 .associate { row ->
@@ -490,7 +492,7 @@ internal class ShopStore {
                 .toList()
                 .toProductRecords()
             val sorted = allActive.sortedByDescending { product ->
-                salesByProduct[java.util.UUID.fromString(product.id)] ?: product.soldLast30Days
+                salesMap[java.util.UUID.fromString(product.id)] ?: product.soldLast30Days
             }.take(limitSafe)
             sorted.map { it.toSummaryDto() }
         }
@@ -742,15 +744,7 @@ internal class ShopStore {
             if (updated == 0) {
                 throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
             }
-            // Возврат товара на склад
-            OrderItemsTable.selectAll().where { OrderItemsTable.orderId eq uuidFrom(orderId) }.forEach { itemRow ->
-                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq itemRow[OrderItemsTable.productId] }.forUpdate().single()
-                val restoredStock = productRow[ProductsTable.stock] + itemRow[OrderItemsTable.quantity]
-                ProductsTable.update({ ProductsTable.id eq itemRow[OrderItemsTable.productId] }) {
-                    it[ProductsTable.stock] = restoredStock
-                }
-            }
-            // Платёж: CAPTURED/AUTHORIZED → REFUNDED, PENDING → CANCELLED
+            returnOrderStock(orderId)
             row[OrdersTable.paymentId]?.let { paymentId ->
                 val paymentRow = PaymentsTable.selectAll().where { PaymentsTable.id eq paymentId }.singleOrNull()
                 if (paymentRow != null) {
@@ -766,6 +760,61 @@ internal class ShopStore {
                 }
             }
             OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+        }
+    }
+
+    suspend fun transitionOrderStatus(orderId: String, newStatus: OrderStatus): OrderDto = withContext(Dispatchers.IO) {
+        transaction {
+            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.forUpdate().singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
+            val currentStatus = OrderStatus.valueOf(row[OrdersTable.status])
+            val allowedNext = when (currentStatus) {
+                OrderStatus.PAID -> OrderStatus.ASSEMBLING
+                OrderStatus.ASSEMBLING -> OrderStatus.DELIVERING
+                OrderStatus.DELIVERING -> OrderStatus.COMPLETED
+                else -> null
+            }
+            if (newStatus != allowedNext) {
+                throw ApiException(HttpStatusCode.Conflict, "INVALID_STATUS_TRANSITION", "Cannot transition from $currentStatus to $newStatus")
+            }
+            OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
+                it[OrdersTable.status] = newStatus.name
+            }
+            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+        }
+    }
+
+    private fun returnOrderStock(orderId: String) {
+        OrderItemsTable.selectAll().where { OrderItemsTable.orderId eq uuidFrom(orderId) }.forEach { itemRow ->
+            val productRow = ProductsTable.selectAll().where { ProductsTable.id eq itemRow[OrderItemsTable.productId] }.forUpdate().single()
+            val restoredStock = productRow[ProductsTable.stock] + itemRow[OrderItemsTable.quantity]
+            ProductsTable.update({ ProductsTable.id eq itemRow[OrderItemsTable.productId] }) {
+                it[ProductsTable.stock] = restoredStock
+            }
+        }
+    }
+
+    suspend fun cancelExpiredOrders(olderThanMinutes: Int): Int = withContext(Dispatchers.IO) {
+        transaction {
+            val cutoff = Instant.now().minusSeconds(olderThanMinutes * 60L)
+            val expiredRows = OrdersTable.selectAll()
+                .where { OrdersTable.status eq OrderStatus.CREATED.name }
+                .forUpdate()
+                .toList()
+                .filter { it[OrdersTable.createdAt].isBefore(cutoff) }
+            expiredRows.forEach { row ->
+                val orderId = row[OrdersTable.id]
+                OrdersTable.update({ OrdersTable.id eq orderId }) {
+                    it[OrdersTable.status] = OrderStatus.CANCELLED.name
+                }
+                returnOrderStock(orderId.toString())
+                row[OrdersTable.paymentId]?.let { paymentId ->
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
+                    }
+                }
+            }
+            expiredRows.size
         }
     }
 
@@ -917,6 +966,40 @@ internal class ShopStore {
         }
     }
 
+    suspend fun markWebhookProcessed(webhookId: String): Boolean = withContext(Dispatchers.IO) {
+        transaction {
+            try {
+                ProcessedWebhooksTable.insert {
+                    it[ProcessedWebhooksTable.webhookId] = webhookId
+                    it[ProcessedWebhooksTable.processedAt] = nowInstant()
+                }
+                true
+            } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                false
+            }
+        }
+    }
+
+    suspend fun removeWebhookNonce(webhookId: String) = withContext(Dispatchers.IO) {
+        transaction {
+            ProcessedWebhooksTable.deleteWhere { ProcessedWebhooksTable.webhookId eq webhookId }
+        }
+    }
+
+    suspend fun cleanupExpiredWebhooks(olderThanSeconds: Long) = withContext(Dispatchers.IO) {
+        transaction {
+            val cutoff = Instant.now().minusSeconds(olderThanSeconds)
+            val expired = ProcessedWebhooksTable.selectAll()
+                .toList()
+                .filter { it[ProcessedWebhooksTable.processedAt].isBefore(cutoff) }
+            expired.forEach { row ->
+                ProcessedWebhooksTable.deleteWhere {
+                    ProcessedWebhooksTable.webhookId eq row[ProcessedWebhooksTable.webhookId]
+                }
+            }
+        }
+    }
+
     suspend fun getReviews(productId: String, page: Int, size: Int): PageResponse<ReviewDto> = withContext(Dispatchers.IO) {
         transaction {
             activeProduct(productId)
@@ -1063,7 +1146,7 @@ internal class ShopStore {
         val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull() ?: return
         val avgRating = ReviewsTable.select(ReviewsTable.rating.avg())
             .where { ReviewsTable.productId eq uuidFrom(productId) }
-            .single()[ReviewsTable.rating.avg()]?.toDouble() ?: 0.0
+            .single()[ReviewsTable.rating.avg()]?.toDouble()
         ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
             it[ProductsTable.rating] = avgRating
         }
@@ -1285,9 +1368,24 @@ private fun validatePhone(phone: String) {
     }
 }
 
+private val trivialPasswords = setOf(
+    "password", "12345678", "qwerty12", "admin123", "letmein1", "welcome1",
+    "monkey12", "dragon12", "master12", "access12", "shadow12", "11111111",
+    "sunshine", "princess", "football", "iloveyou", "trustno1", "123456789",
+)
+
 private fun validatePassword(password: String) {
     if (password.length < 8) {
         throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Password must contain at least 8 characters")
+    }
+    if (password.length > 128) {
+        throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Password must not exceed 128 characters")
+    }
+    if (!password.any { it.isLetter() } || !password.any { it.isDigit() }) {
+        throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Password must contain both letters and digits")
+    }
+    if (password.lowercase() in trivialPasswords) {
+        throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Password is too common, please choose a stronger one")
     }
 }
 

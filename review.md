@@ -1,162 +1,215 @@
-# Code Review — ShopKMP (HomeWork)
+# Code Review — ShopKMP
 
-Ревью выполнено относительно контракта из корневого `README.md`. Проект — зрелый:
-чистая многомодульная KMP-архитектура, полноценный Ktor-бэкенд с Exposed/Flyway,
-серверная проверка PIN с Argon2id и блокировками, локальная валидация JWT по JWKS,
-HMAC-подпись вебхука с защитой от replay, безопасное хранилище токенов
-(Keychain / EncryptedSharedPreferences), аккуратный `api-deviations.md`.
-Ниже — то, что стоит поправить, сгруппировано по критичности.
+Review of the `HomeWork/` project against the contract defined in the root `README.md`
+(and the alternate `README1.md`). Findings are grouped by severity: **High**, **Medium**, **Low**.
+Each finding has a concrete recommendation.
 
-Легенда: 🔴 High — ломает функциональность/безопасность; 🟡 Medium — заметный дефект
-или риск; 🟢 Low — улучшение/долг, часто уже задокументированный.
+> Note: the project ships an honest `docs/api-deviations.md` that already documents many
+> trade-offs. Where a finding is already logged there, it is marked **(documented)** — this
+> does not remove the issue, but it does reflect that the author is aware of it.
+
+---
+
+## Overall assessment
+
+This is a mature, well-structured KMP implementation that faithfully covers the MVP scenarios
+and the full REST contract (auth/PIN, users, catalog, cart, orders, addresses, payments, reviews).
+The backend business logic is transactional, the client has a real token-refresh pipeline, and the
+infra (PostgreSQL + Keycloak + OpenSearch + Fluent Bit + docker-compose) matches the architecture
+doc. The main risks are in **security configuration** (shipped default secrets, Keycloak dev mode /
+token-exchange impersonation) and a few **functional dead-ends** (order lifecycle never completes,
+so reviews are unreachable; stock can be reserved forever).
+
+### Notable strengths (worth keeping)
+- **Secure client token storage** — Android `EncryptedSharedPreferences` (AES-256) and iOS
+  `KeychainSettings`, exactly as the README requires
+  (`core/settings/src/androidMain/.../Di.settings.android.kt`, `.../iosMain/.../Di.settings.ios.kt`).
+- **Robust client refresh** — `RequestExecutor` serialises concurrent 401s through a `Mutex` with a
+  cooldown, avoiding refresh-token races (`core/network/.../request/RequestExecutor.kt`).
+- **Webhook hardening beyond spec** — HMAC over `timestamp:webhookId:body`, timestamp window and
+  nonce de-duplication (`Routes.kt:349`).
+- **Path-traversal prevention** on `/uploads` and `/images` (normalize + `startsWith`), plus avatar
+  content-type/magic-byte and size validation (`Application.kt:126`, `Routes.kt:96`).
+- **Anti-oracle error mapping** — user-not-found → `INVALID_CREDENTIALS`, missing/wrong PIN →
+  `INVALID_PIN`, so endpoints don't leak account/device existence.
+- **Admin role is taken from the verified token, never a client header** (`Routes.kt:333`).
+- **Consistent error envelope** with `traceId` matching the contract (`Models.kt:18`).
+- **Sound order transaction** — `forUpdate()` row locks on products, price snapshots, stock return
+  on cancel (`ShopStore.kt:616`, `:725`), PIN lockout logic matching the spec (5 attempts → lock,
+  3 locks → delete, `ShopStore.kt:297`).
+- Flyway migrations with a proper `VARCHAR → timestamptz` migration (V7) and an H2 fallback for fast
+  tests.
 
 ---
 
 ## 🔴 High
 
-### H1. Оформление заказа не работает на реальном PostgreSQL (циклический FK + порядок вставки)
+### H1. Working default secrets are shipped in the repo
+`docker-compose.yml` provides *functional* fallback values for every secret, so
+`docker compose up` runs a fully working stack with publicly-known credentials even when `.env`
+is absent:
 
-**Где:** `backend/.../ShopStore.kt` `createOrder` (строки ~647–682); миграция
-`V1__create_tables.sql` (FK `fk_orders_payment` стр. 146–147, `payments.order_id` стр. 96–97).
+- `KEYCLOAK_CLIENT_SECRET:-shopkmp_backend_secret` (`docker-compose.yml:20`)
+- `KEYCLOAK_ADMIN_PASSWORD:-admin_secret` (`:22`)
+- `PAYMENT_WEBHOOK_SECRET:-shopkmp_webhook_secret_2026` (`:25`)
+- `POSTGRES_PASSWORD:-shopkmp_secret` (`:16`), `KEYCLOAK_DB_PASSWORD:-keycloak_secret` (`:69`)
 
-**Суть.** Между `orders` и `payments` образован циклический внешний ключ:
-- `orders.payment_id → payments.id` (`fk_orders_payment`, NOT DEFERRABLE),
-- `payments.order_id → orders.id` (NOT NULL, NOT DEFERRABLE).
+The same client secret and an admin password are also **hard-coded** in
+`docker/keycloak/realm-export.json:15` (`"secret": "shopkmp_backend_secret"`) and `:102`
+(`"value": "admin_secret"`). **(documented** in `api-deviations.md`, but still shipped as usable
+defaults.)
 
-В `createOrder` строки вставляются так: сначала `OrdersTable.insert { … paymentId = paymentId }`
-(со ссылкой на ещё не существующий платёж), и только потом `PaymentsTable.insert`.
-В PostgreSQL немедленно проверяемый FK отклонит вставку заказа
-(`payment_id` указывает на отсутствующую запись `payments`) → checkout падает с 500.
-Причём переставить вставки местами нельзя: тогда нарушится `payments.order_id`.
-Оба ключа non-deferrable, поэтому текущий порядок в принципе неразрешим на Postgres.
+**Recommendation:** remove the inline `:-default` fallbacks for anything security-sensitive so the
+stack **fails fast** if `.env` is missing, and inject the realm client secret via
+`${KEYCLOAK_CLIENT_SECRET}` / `$(env)` at import time rather than committing it. Rotate the committed
+secret. This is the single highest-leverage fix.
 
-**Почему не поймано тестами:** тестовая и `local`-схема создаётся не из Flyway,
-а из Exposed-определений (`DatabaseFactory.createTablesH2` → `SchemaUtils.create`).
-В `Tables.kt` все ссылки объявлены как обычные `uuid(...)` **без** `reference(...)`
-(например `paymentId = uuid("payment_id")`, стр. 85). То есть в H2 внешних ключей
-нет вообще — тесты проходят, а на целевой БД сценарий сломан. Это ядро проблемы (см. H2).
+### H2. Keycloak dev mode + legacy token-exchange impersonation
+PIN login mints tokens for an arbitrary user via `grant_type=token-exchange` with
+`requested_subject` (`Auth.kt:143`), i.e. the backend service client can impersonate **any**
+account. Keycloak also runs `start-dev` with `--features=token-exchange` and TLS disabled
+(`docker-compose.yml:84-87`). **(documented as M8.)**
 
-**Рекомендация.** Разорвать цикл на уровне вставки: вставлять заказ с `payment_id = NULL`,
-затем платёж, затем `UPDATE orders SET payment_id = …`. Либо сделать один из FK
-`DEFERRABLE INITIALLY DEFERRED` и полагаться на проверку в конце транзакции.
-И обязательно — прогнать этот путь на PostgreSQL (Testcontainers), а не только на H2.
+Combined with H1, a leaked/known client secret ⇒ full account takeover of every user.
 
-### H2. Расхождение схемы: Flyway (Postgres, с FK) ≠ Exposed/H2 (без FK)
-
-**Где:** `V1__create_tables.sql` vs `Tables.kt` + `DatabaseFactory`.
-
-**Суть.** Прод-схема описана двумя независимыми источниками истины, которые разошлись:
-Flyway задаёт полный набор внешних ключей, `CHECK`, `DEFAULT`, а Exposed-таблицы
-(используемые для H2 в тестах и `APP_ENV=local`) не содержат ни одного FK и части
-ограничений. Следствие — тесты дают ложную уверенность (H1 — прямой пример), а также
-могут пропустить нарушения ссылочной целостности (осиротевшие `cart_items`,
-`order_items`, каскады при удалении пользователя и т.п.).
-
-**Рекомендация.** Сделать Flyway единственным источником схемы и запускать миграции
-и в тестах через **Testcontainers (PostgreSQL)** — минимум для «дымового» набора
-критичных сценариев (register → cart → order → pay → webhook). H2-fallback оставить
-для быстрых unit-тестов, но ключевые интеграционные проверки вести на Postgres.
-В `api-deviations.md` H2 назван покрывающим «95% кейсов» — H1 показывает, что
-оставшиеся 5% включают основной бизнес-сценарий.
+**Recommendation:** for anything beyond the demo — run Keycloak in `start` mode with TLS; scope the
+token-exchange policy to the single backend service account (not the broad
+`default-roles-shopkmp`); prefer standard token exchange over the impersonation flow. At minimum,
+treat H1 as a hard prerequisite before this stack is exposed anywhere non-local.
 
 ---
 
 ## 🟡 Medium
 
-### M1. Гонка при отмене заказа — двойной возврат остатков на склад
+### M1. Order lifecycle dead-ends ⇒ reviews are unreachable
+Orders can only reach `PAID` (via the payment webhook, `ShopStore.kt:897`) or `CANCELLED`. There is
+**no endpoint or job** to advance `ASSEMBLING → DELIVERING → COMPLETED` (the contract status flow in
+README §5). But `createReview` requires an order in `COMPLETED` status, otherwise `PURCHASE_REQUIRED`
+(`ShopStore.kt:965-975`). Net effect: in a running system **no user can ever leave a review**, even
+though Review is entity #8 in the contract and the full `/reviews` API is implemented.
 
-**Где:** `ShopStore.kt` `cancelOrder` (строки ~717–756).
+**Recommendation:** add an admin/status-transition endpoint (or a simple fulfillment simulation) to
+move orders through to `COMPLETED`, or — for demo scope — relax the review gate to accept `PAID`
+orders. Document whichever you choose.
 
-Строка заказа читается без блокировки (`selectAll().singleOrNull()`, без `forUpdate()`),
-затем проверяется статус и восстанавливается сток товаров. Два параллельных
-`POST /orders/{id}/cancel` оба увидят статус `CREATED`/`PAID`, оба пройдут проверку
-и оба вернут количество на склад — остаток восстановится дважды, а платёж дважды
-переведётся. `confirmPayment`/`paymentWebhook` здесь сделаны правильно (там есть `forUpdate`),
-а отмена — нет.
+### M2. Indefinite stock reservation on unpaid orders
+`createOrder` decrements `stock` at status `CREATED` (`ShopStore.kt:646`). If the order is never
+paid, that stock is held **forever** — there is no expiry/cleanup. **(documented.)** Over time an
+abandoned checkout permanently removes sellable inventory.
 
-**Рекомендация.** Блокировать строку заказа: `OrdersTable.selectAll().where{…}.forUpdate()`
-в начале транзакции (и/или полагаться на идемпотентный `UPDATE … WHERE status IN (…)`
-с проверкой числа затронутых строк).
+**Recommendation:** add a scheduled task that cancels `CREATED` orders older than N minutes and
+returns their stock (the cancel path already restores stock, `ShopStore.kt:746`), or reserve stock
+only at `PAID`.
 
-### M2. Временны́е метки хранятся как `VARCHAR`, а не `timestamp`
+### M3. `popularProducts` does a full in-memory scan; 30-day window missing
+`popularProducts` loads **all** active products into memory and sorts them in Kotlin
+(`ShopStore.kt:476-497`), and the "sales in the last 30 days" window from the contract is not
+applied (falls back to a static `sold_last_30_days` seed column). **(documented.)** Fine for 5 seed
+products, but O(n) on catalog size.
 
-**Где:** `V1` (`created_at VARCHAR(64)`, `locked_until`, `last_used_at`), `Tables.kt`, DTO.
+**Recommendation:** push the aggregation + ordering + `LIMIT` into SQL, joined against
+`order_items` with a `created_at >= now() - interval '30 days'` filter (the V7 timestamptz migration
+already makes this possible).
 
-Сортировки и фильтры по дате (`orders` по `createdAt`, отзывы, `products.new`) работают
-только потому, что ISO-8601 в UTC лексикографически совпадает с хронологией. Это хрупко:
-любая запись с другим смещением/форматом ломает порядок; невозможны корректные
-диапазонные запросы и индексирование по времени; `lockedUntil` парсится через
-`Instant.parse` на каждый вход по PIN.
+### M4. Single-node in-memory state won't survive scaling/restart
+Webhook de-duplication (`processedWebhookIds`, `Routes.kt:384`) and the local-mode `TokenService`
+(`Auth.kt:29`) live in process memory. On restart, replay protection resets; with 2+ replicas,
+de-dup and local tokens simply don't work across nodes. **(documented.)**
 
-**Рекомендация.** Перейти на `timestamptz` (Exposed `timestamp`/`javatime`), хранить
-`Instant`. Это заодно упростит логику блокировок PIN.
+**Recommendation:** back webhook de-dup with a `processed_webhooks` table (TTL cleanup) and rely on
+Keycloak for tokens in any multi-instance deployment.
 
-### M3. «Популярные товары» не отражают реальные продажи
+### M5. Contract deviations that clients could depend on
+Several documented behaviours diverge from the README contract clients are written against:
+- `POST /auth/pin/login`, `PUT/DELETE /auth/pin`: `404 PIN_NOT_SET` → `401 INVALID_PIN`.
+- `GET /users/me`: `404 USER_NOT_FOUND` → `401 INVALID_TOKEN`.
+- `DELETE /auth/pin` now **requires** a `?deviceId=` query param.
+- `search` uses PostgreSQL `LIKE '%q%'` instead of OpenSearch full-text (`ShopStore.kt:454`).
 
-**Где:** `ShopStore.popularProducts` сортирует по `products.sold_last_30_days`, но эта
-колонка проставляется только в seed-данных и **никогда не обновляется** при оформлении
-заказов. Контракт обещает «по продажам за 30 дней» — фактически это статическое число.
+Each has a defensible rationale (anti-oracle, simplicity), and the README can't be edited per the
+task constraint. The concern is contract drift, not correctness.
 
-**Рекомендация.** Либо считать популярность из `order_items`/`orders` за окно 30 дней
-(запрос/материализованное представление/периодическая задача), либо честно
-задокументировать упрощение в `api-deviations.md` (сейчас его там нет).
+**Recommendation:** keep `docs/api-deviations.md` as the source of truth (good), and make sure the
+KMP client's error handling matches the *actual* codes (it already special-cases `INVALID_PIN`, so
+this is largely covered). Consider an API version bump if the contract ever becomes external.
 
-### M4. Неатомарная проверка в `createReview` + N+1
+### M6. Stack/version deviations from the specified tech
+README pins **Ktor 3.5 / JDK 21 / Koin on backend / OpenAPI+Swagger / Micrometer /
+logstash-logback-encoder / Testcontainers-first**. Implementation uses **Ktor 3.4.1 / JDK 17 /
+manual `ShopStore` wiring / no generated OpenAPI / `/health` only / a custom `AccessLog` / H2-first
+tests**. All **(documented.)**
 
-**Где:** `ShopStore.createReview` (строки ~935–970). `activeProduct(productId)` открывает
-**отдельную** транзакцию, после чего идёт вторая транзакция для вставки — между ними
-товар может быть деактивирован. Плюс проверка «есть завершённый заказ с этим товаром»
-выполнена как вложенный подзапрос на каждую строку заказа (`.any { … .any() }`) — N+1.
-
-**Рекомендация.** Выполнять проверку активности и вставку в одной транзакции;
-заменить проверку покупки на один `JOIN`/`EXISTS` (`orders ⋈ order_items`
-по `userId, productId, status=COMPLETED`).
-
-### M5. Секреты-«боевые» значения по умолчанию в репозитории
-
-**Где:** `docker/keycloak/realm-export.json` (клиентский секрет `shopkmp_backend_secret`,
-пароль администратора `admin_secret`), совпадающие значения в `docker-compose.yml`
-и `.env.example`. Риск утечки клиентского секолета усилен тем, что PIN-вход использует
-token-exchange с `requested_subject` (legacy-имперсонация): при компрометации секрета
-компрометируются все аккаунты (честно описано в `api-deviations.md`, раздел M8).
-
-**Рекомендация.** Для демо приемлемо, но: держать реальные значения только в `.env`
-(в `.gitignore`), ротировать секрет после импорта realm, ограничить политику
-token-exchange в Keycloak. Приоритет поднят из-за имперсонации — стоит хотя бы
-ограничить политику обмена в realm-export, а не только словами в доке.
-
----
-
-## 🟢 Low (в основном осознанный долг / задокументировано)
-
-- **L1. Отклонения стека от контракта** (Ktor 3.4.1 вместо 3.5, JDK 17 вместо 21,
-  `installDist` вместо `shadowJar`, без Koin на бэкенде, без OpenAPI/Swagger,
-  поиск через `LIKE` вместо OpenSearch, метрики только `/health`). Всё перечислено
-  в `api-deviations.md` — хорошая практика. Рекомендация: держать этот список
-  синхронным по мере доработки.
-- **L2. `docker/backend/Dockerfile` из README отсутствует** — реальный бэкенд собирает
-  корневой `Dockerfile` (`installDist`). README править нельзя, отклонение
-  задокументировано; при желании добавить недостающий путь-заглушку.
-- **L3. In-memory механизмы на один узел** (`processedWebhookIds`, локальный `TokenService`)
-  не работают при 2+ репликах и сбрасываются при рестарте. Задокументировано;
-  для прод-масштаба — таблица `processed_webhooks` + Keycloak как источник токенов.
-- **L4. Бессрочный резерв стока** для неоплаченных `CREATED`-заказов (нет авто-отмены
-  по TTL). Задокументировано; добавить плановую задачу очистки.
-- **L5. Ранняя проверка `Content-Length`** в загрузке аватара доверяет заголовку;
-  фактическую защиту даёт `readStreamWithLimit` — ок, но проверка по заголовку носит
-  косметический характер.
-- **L6. CORS `anyHost()`** при `CORS_ALLOW_ALL=true` — убедиться, что не включается в проде.
-- **L7. Проверка PIN «не дата рождения»** из контракта не реализована (в профиле нет
-  поля даты рождения — требование неактуально; стоит отметить в доке).
-- **L8. Генерация PNG через `java.awt`/`ImageIO`** на сервере — тяжеловато, но это
-  мок-изображения демо; допустимо.
+**Recommendation:** these are acceptable for the assignment, but if the grade weighs "matches the
+declared stack", the cheapest wins are: bump Ktor to 3.5, and add the OpenAPI Gradle plugin +
+Swagger UI (the contract is already fully specified, so generation is mostly mechanical).
 
 ---
 
-## Итог
+## 🟢 Low
 
-Сильная, продуманная работа: архитектура, безопасность аутентификации и качество
-документирования отклонений — выше типичного уровня ДЗ. Перед «боевым» запуском
-критично закрыть **H1/H2** (иначе checkout не работает на PostgreSQL, а тесты этого
-не видят) и **M1** (гонка при отмене). Остальное — планомерный технический долг,
-большая часть которого уже честно зафиксирована в `api-deviations.md`.
+### L1. `README1.md` is a stale duplicate of the spec
+It repeats most of `README.md` but with an **older** MVP (only 3 audience segments, no
+session-recovery / "app stub" wording) and can mislead a reader about which document is
+authoritative.
+
+**Recommendation:** delete it, or add a header noting it is a historical draft superseded by
+`README.md`.
+
+### L2. Repository hygiene
+Multiple `.DS_Store` files are tracked across the tree, and `backend/uploads/users/**/*.png`
+runtime artifacts exist in the working copy (they are correctly `.gitignore`d, so not committed, but
+they clutter the checkout).
+
+**Recommendation:** add `.DS_Store` to `.gitignore` and remove the tracked ones; the `uploads/`
+rule is already correct.
+
+### L3. Minimal password policy in local mode
+`validatePassword` only enforces length ≥ 8 (`ShopStore.kt:1288`); the README implies rejecting
+"weak" passwords. In Keycloak mode the realm policy governs, but the local fallback is lenient.
+
+**Recommendation:** add basic complexity/common-password checks, or note that password strength is
+delegated to Keycloak.
+
+### L4. Registration side-effects
+`createKeycloakUser` sets `emailVerified: true` and maps the full name to `firstName` only
+(`Auth.kt:216-234`). Verification is bypassed and any surname is folded into the first-name field.
+
+**Recommendation:** for realism, leave `emailVerified` false (or gate it), and split
+`fullName` into given/family names.
+
+### L5. `/uploads/{path...}` is publicly served
+Avatar files are served without auth (`Application.kt:126`); UUID filenames are the only protection.
+**(documented.)** Path traversal is correctly prevented.
+
+**Recommendation:** acceptable for demo; for production use authorized access or signed URLs.
+
+### L6. `recalculateRating` resets to `0.0` when the last review is deleted
+`ShopStore.kt:1062` — a product that had a rating drops to `0.0` (not the seed value) once its only
+review is removed, which can look like a "0-star" product.
+
+**Recommendation:** display "no rating yet" on the client when `reviewsCount == 0`, or keep rating
+`null` semantics instead of `0.0`.
+
+---
+
+## Severity summary
+
+| # | Severity | Area | One-liner |
+|---|----------|------|-----------|
+| H1 | High | Secrets | Working default secrets in compose + committed realm secret |
+| H2 | High | Auth | Keycloak dev mode + token-exchange impersonation |
+| M1 | Medium | Orders/Reviews | Orders never reach `COMPLETED` ⇒ reviews unreachable |
+| M2 | Medium | Inventory | Unpaid orders reserve stock indefinitely |
+| M3 | Medium | Catalog | `popularProducts` full in-memory scan; no 30-day window |
+| M4 | Medium | Scaling | In-memory webhook de-dup / token store, single-node only |
+| M5 | Medium | Contract | Documented error-code / endpoint deviations |
+| M6 | Medium | Stack | Ktor/JDK/Koin/OpenAPI/metrics deviate from declared stack |
+| L1 | Low | Docs | `README1.md` stale duplicate |
+| L2 | Low | Hygiene | Tracked `.DS_Store`, local `uploads/` artifacts |
+| L3 | Low | Security | Minimal local password policy |
+| L4 | Low | Auth | `emailVerified:true`, name → firstName only |
+| L5 | Low | Files | Public `/uploads` serving |
+| L6 | Low | UX | Rating resets to 0.0 after last review deleted |
+
+**Suggested order of work:** H1 → H2 (security config) → M1/M2 (functional dead-ends) → M3/M4
+(scaling) → the rest as polish.

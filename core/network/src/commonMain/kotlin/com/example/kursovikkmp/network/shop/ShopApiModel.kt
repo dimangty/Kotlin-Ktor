@@ -20,7 +20,7 @@ data class ProductSummaryDto(
     val price: String,
     val discountPrice: String? = null,
     val stock: Int = 0,
-    val rating: Double,
+    val rating: Double?,
     val imageUrls: List<String> = emptyList(),
     val reviewsCount: Int = 0,
 )
@@ -34,7 +34,7 @@ data class ProductDto(
     val price: String,
     val discountPrice: String? = null,
     val stock: Int,
-    val rating: Double,
+    val rating: Double?,
     val imageUrls: List<String> = emptyList(),
     val isActive: Boolean = true,
     val reviewsCount: Int = 0,

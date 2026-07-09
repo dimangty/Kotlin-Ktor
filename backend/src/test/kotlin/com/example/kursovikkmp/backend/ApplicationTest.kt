@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.backend
 
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
@@ -631,6 +632,197 @@ class ApplicationTest {
             setBody(body)
         }
         assertEquals(HttpStatusCode.PayloadTooLarge, uploadResp.status)
+    }
+
+    @Test
+    fun orderStatusTransitionAndReviewFlow() = testApplication {
+        System.setProperty("shopkmp.admin.emails", "orderadmin@example.com")
+        System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
+        try {
+            application { module() }
+
+            val adminRegister = client.postJson(
+                "/api/v1/auth/register",
+                """{"email":"orderadmin@example.com","password":"S3cret!pass","fullName":"Admin","phone":"+79130000901"}""",
+            )
+            val adminToken = adminRegister.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+            assertNotNull(adminToken)
+
+            val userRegister = client.postJson(
+                "/api/v1/auth/register",
+                """{"email":"reviewer101@example.com","password":"S3cret!pass","fullName":"Reviewer","phone":"+79130000902"}""",
+            )
+            val userToken = userRegister.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+            assertNotNull(userToken)
+
+            val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tver","house":"1","apartment":"1"}""", userToken)
+            val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            assertNotNull(addressId)
+
+            val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+            client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", userToken)
+            val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", userToken)
+            val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+            assertNotNull(orderId)
+            assertNotNull(paymentId)
+
+            client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(userToken) }
+
+            val webhookBody = """{"paymentId":"$paymentId","status":"CAPTURED","transactionId":"tx-review"}"""
+            val timestamp = Instant.now().epochSecond
+            val webhookId = "wh-review-test"
+            val signedPayload = "$timestamp:$webhookId:$webhookBody"
+            val signature = hmacHex("test_webhook_secret", signedPayload)
+            val wh = client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", webhookId)
+                header("X-Webhook-Signature", signature)
+                setBody(webhookBody)
+            }
+            assertEquals(HttpStatusCode.NoContent, wh.status)
+
+            val orderAfterPaid = client.get("/api/v1/orders/$orderId") { bearerAuth(userToken) }
+            assertEquals("PAID", orderAfterPaid.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+            val nonAdminTransition = client.postJson("/api/v1/orders/$orderId/status", """{"status":"ASSEMBLING"}""", userToken)
+            assertEquals(HttpStatusCode.Forbidden, nonAdminTransition.status)
+
+            val transition1 = client.postJson("/api/v1/orders/$orderId/status", """{"status":"ASSEMBLING"}""", adminToken)
+            assertEquals(HttpStatusCode.OK, transition1.status)
+            assertEquals("ASSEMBLING", transition1.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+            val invalidTransition = client.postJson("/api/v1/orders/$orderId/status", """{"status":"COMPLETED"}""", adminToken)
+            assertEquals(HttpStatusCode.Conflict, invalidTransition.status)
+            assertEquals("INVALID_STATUS_TRANSITION", invalidTransition.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+
+            val transition2 = client.postJson("/api/v1/orders/$orderId/status", """{"status":"DELIVERING"}""", adminToken)
+            assertEquals(HttpStatusCode.OK, transition2.status)
+
+            val transition3 = client.postJson("/api/v1/orders/$orderId/status", """{"status":"COMPLETED"}""", adminToken)
+            assertEquals(HttpStatusCode.OK, transition3.status)
+            assertEquals("COMPLETED", transition3.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+            val nonExistent = client.postJson("/api/v1/orders/99999999-9999-9999-9999-999999999999/status", """{"status":"ASSEMBLING"}""", adminToken)
+            assertEquals(HttpStatusCode.NotFound, nonExistent.status)
+
+            val review = client.postJson("/api/v1/products/$productId/reviews", """{"rating":5,"text":"Great product!"}""", userToken)
+            assertEquals(HttpStatusCode.Created, review.status)
+            assertEquals(5, review.bodyJson().jsonObject["rating"]?.jsonPrimitive?.content?.toInt())
+        } finally {
+            System.clearProperty("shopkmp.admin.emails")
+            System.clearProperty("PAYMENT_WEBHOOK_SECRET")
+        }
+    }
+
+    @Test
+    fun passwordValidationRejectsWeakPasswords() = testApplication {
+        application { module() }
+
+        val tooShort = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"short@example.com","password":"Ab1","fullName":"Short","phone":"+79130000910"}""",
+        )
+        assertEquals(HttpStatusCode.BadRequest, tooShort.status)
+        assertEquals("VALIDATION_ERROR", tooShort.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+
+        val onlyLetters = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"letters@example.com","password":"OnlyLetters","fullName":"Letters","phone":"+79130000911"}""",
+        )
+        assertEquals(HttpStatusCode.BadRequest, onlyLetters.status)
+
+        val onlyDigits = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"digits@example.com","password":"12345678","fullName":"Digits","phone":"+79130000912"}""",
+        )
+        assertEquals(HttpStatusCode.BadRequest, onlyDigits.status)
+
+        val common = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"common@example.com","password":"password","fullName":"Common","phone":"+79130000913"}""",
+        )
+        assertEquals(HttpStatusCode.BadRequest, common.status)
+
+        val valid = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"validpw@example.com","password":"S3cret!pass","fullName":"Valid","phone":"+79130000914"}""",
+        )
+        assertEquals(HttpStatusCode.Created, valid.status)
+    }
+
+    @Test
+    fun ratingIsNullWhenNoReviewsAndUpdatesOnDelete() = testApplication {
+        System.setProperty("shopkmp.admin.emails", "ratingadmin@example.com")
+        System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
+        try {
+            application { module() }
+
+            val adminRegister = client.postJson(
+                "/api/v1/auth/register",
+                """{"email":"ratingadmin@example.com","password":"S3cret!pass","fullName":"Admin","phone":"+79130000920"}""",
+            )
+            val adminToken = adminRegister.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+            assertNotNull(adminToken)
+
+            val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa5"
+            val product = client.get("/api/v1/products/$productId")
+            assertEquals(HttpStatusCode.OK, product.status)
+            assertEquals(true, product.bodyJson().jsonObject["rating"]?.jsonPrimitive?.content != null)
+
+            val reviewerRegister = client.postJson(
+                "/api/v1/auth/register",
+                """{"email":"raterating@example.com","password":"S3cret!pass","fullName":"Rater","phone":"+79130000921"}""",
+            )
+            val reviewerToken = reviewerRegister.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+            assertNotNull(reviewerToken)
+
+            val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tver","house":"1","apartment":"1"}""", reviewerToken)
+            val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            assertNotNull(addressId)
+
+            client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", reviewerToken)
+            val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", reviewerToken)
+            val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+            assertNotNull(orderId)
+            assertNotNull(paymentId)
+
+            client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(reviewerToken) }
+            val webhookBody = """{"paymentId":"$paymentId","status":"CAPTURED","transactionId":"tx-rating"}"""
+            val timestamp = Instant.now().epochSecond
+            val signedPayload = "$timestamp:wh-rating:$webhookBody"
+            client.post("/api/v1/payments/webhook") {
+                contentType(ContentType.Application.Json)
+                header("X-Webhook-Timestamp", timestamp.toString())
+                header("X-Webhook-Id", "wh-rating")
+                header("X-Webhook-Signature", hmacHex("test_webhook_secret", signedPayload))
+                setBody(webhookBody)
+            }
+            client.postJson("/api/v1/orders/$orderId/status", """{"status":"ASSEMBLING"}""", adminToken)
+            client.postJson("/api/v1/orders/$orderId/status", """{"status":"DELIVERING"}""", adminToken)
+            client.postJson("/api/v1/orders/$orderId/status", """{"status":"COMPLETED"}""", adminToken)
+
+            val reviewResp = client.postJson("/api/v1/products/$productId/reviews", """{"rating":5,"text":"Nice"}""", reviewerToken)
+            assertEquals(HttpStatusCode.Created, reviewResp.status)
+            val reviewId = reviewResp.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            assertNotNull(reviewId)
+
+            val afterCreate = client.get("/api/v1/products/$productId")
+            val ratingAfter = afterCreate.bodyJson().jsonObject["rating"]?.jsonPrimitive?.content
+            assertTrue(ratingAfter != null && ratingAfter.toDoubleOrNull() != null)
+
+            val deleteResp = client.delete("/api/v1/reviews/$reviewId") { bearerAuth(reviewerToken) }
+            assertEquals(HttpStatusCode.NoContent, deleteResp.status)
+
+            val afterDelete = client.get("/api/v1/products/$productId")
+            val ratingJson = afterDelete.bodyJson().jsonObject["rating"]
+            assertTrue(ratingJson == null || ratingJson.jsonPrimitive.content == "null")
+        } finally {
+            System.clearProperty("shopkmp.admin.emails")
+            System.clearProperty("PAYMENT_WEBHOOK_SECRET")
+        }
     }
 
     private fun buildMultipartBody(boundary: String, fieldName: String, fileName: String, contentType: String, data: ByteArray): ByteArray {
