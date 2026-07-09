@@ -34,7 +34,7 @@
             "logic": "POSITIVE",
             "decisionStrategy": "UNANIMOUS",
             "config": {
-              "roles": "[{\"id\":\"admin\",\"required\":false}]"
+              "roles": "[{\"id\":\"default-roles-shopkmp\",\"required\":true}]"
             }
           },
           {

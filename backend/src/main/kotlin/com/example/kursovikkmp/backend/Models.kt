@@ -2,6 +2,7 @@ package com.example.kursovikkmp.backend
 
 import io.ktor.http.HttpStatusCode
 import java.math.BigDecimal
+import java.time.Instant
 import kotlinx.serialization.Serializable
 
 internal class ApiException(
@@ -53,7 +54,17 @@ internal data class DevicePinDto(
     val createdAt: String,
     val lastUsedAt: String,
     val lockedUntil: String?,
-)
+) {
+    companion object {
+        fun from(record: DevicePinRecord): DevicePinDto = DevicePinDto(
+            record.deviceId,
+            record.deviceName,
+            record.createdAt.toString(),
+            record.lastUsedAt.toString(),
+            record.lockedUntil?.toString(),
+        )
+    }
+}
 
 @Serializable
 internal data class UserDto(
@@ -251,7 +262,6 @@ internal data class ReviewDto(
 @Serializable
 internal data class CreateReviewRequest(val rating: Int, val text: String)
 
-@Serializable
 internal data class UserRecord(
     val id: String,
     val email: String,
@@ -260,28 +270,25 @@ internal data class UserRecord(
     val phone: String,
     val avatarUrl: String?,
     val defaultAddressId: String?,
-    val createdAt: String,
+    val createdAt: Instant,
     val isAdmin: Boolean,
 ) {
-    fun toDto() = UserDto(id, email, fullName, phone, avatarUrl, defaultAddressId, createdAt)
+    fun toDto() = UserDto(id, email, fullName, phone, avatarUrl, defaultAddressId, createdAt.toString())
 }
 
-@Serializable
 internal data class ProductRecord(
     val id: String,
     val categoryId: String,
     val name: String,
     val description: String,
-    @Serializable(with = BigDecimalAsStringSerializer::class)
     val price: BigDecimal,
-    @Serializable(with = BigDecimalAsStringSerializer::class)
     val discountPrice: BigDecimal?,
     val stock: Int,
     val rating: Double,
     val imageUrls: List<String>,
     val isActive: Boolean,
     val soldLast30Days: Int,
-    val createdAt: String = "",
+    val createdAt: Instant = Instant.EPOCH,
     val reviewsCount: Int = 0,
 ) {
     fun salePrice(): BigDecimal = discountPrice ?: price
@@ -289,7 +296,6 @@ internal data class ProductRecord(
     fun toSummaryDto() = ProductSummaryDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, reviewsCount)
 }
 
-@Serializable
 internal data class DevicePinRecord(
     val id: String,
     val userId: String,
@@ -298,12 +304,11 @@ internal data class DevicePinRecord(
     val pinHash: String,
     val failedAttempts: Int,
     val lockCount: Int,
-    val lockedUntil: String?,
-    val createdAt: String,
-    val lastUsedAt: String,
+    val lockedUntil: Instant?,
+    val createdAt: Instant,
+    val lastUsedAt: Instant,
 )
 
-@Serializable
 internal data class AddressRecord(
     val id: String,
     val userId: String,
@@ -316,47 +321,42 @@ internal data class AddressRecord(
     fun toDto() = AddressDto(id, userId, city, street, house, apartment, comment)
 }
 
-@Serializable
 internal data class OrderRecord(
     val id: String,
     val number: Int,
     val userId: String,
     val status: OrderStatus,
     val items: List<OrderItemDto>,
-    @Serializable(with = BigDecimalAsStringSerializer::class)
     val totalAmount: BigDecimal,
     val deliveryAddressId: String,
     val paymentId: String?,
-    val createdAt: String,
+    val createdAt: Instant,
     val comment: String?,
 ) {
-    fun toDto() = OrderDto(id, number, userId, status, items, totalAmount, deliveryAddressId, paymentId, createdAt, comment)
+    fun toDto() = OrderDto(id, number, userId, status, items, totalAmount, deliveryAddressId, paymentId, createdAt.toString(), comment)
 }
 
-@Serializable
 internal data class PaymentRecord(
     val id: String,
     val orderId: String,
     val userId: String,
     val method: PaymentMethod,
     val status: PaymentStatus,
-    @Serializable(with = BigDecimalAsStringSerializer::class)
     val amount: BigDecimal,
     val transactionId: String?,
 ) {
     fun toDto() = PaymentDto(id, orderId, method, status, amount, transactionId)
 }
 
-@Serializable
 internal data class ReviewRecord(
     val id: String,
     val userId: String,
     val productId: String,
     val rating: Int,
     val text: String,
-    val createdAt: String,
+    val createdAt: Instant,
 ) {
-    fun toDto(authorName: String) = ReviewDto(id, userId, authorName, productId, rating, text, createdAt)
+    fun toDto(authorName: String) = ReviewDto(id, userId, authorName, productId, rating, text, createdAt.toString())
 }
 
 private object BigDecimalAsStringSerializer : kotlinx.serialization.KSerializer<BigDecimal> {

@@ -1,9 +1,14 @@
 package com.example.kursovikkmp.backend
 
+import org.jetbrains.exposed.sql.ReferenceOption
 import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.sql.javatime.timestamp
 
 // Exposed-таблицы, соответствующие ERD из README и Flyway-миграциям.
-// Временные метки хранятся как ISO-строки (varchar) для совместимости с существующим API.
+// Внешние ключи через reference() соответствуют Flyway-миграции V1 и выявляют
+// нарушения целостности в H2-тестах. Круговые FK (orders↔payments) обрабатываются
+// отдельно через ALTER TABLE в Flyway-миграциях, а в Exposed — как plain uuid.
+// Временные метки — timestamptz (V7), Exposed timestamp с java-time.
 
 internal object UsersTable : Table("users") {
     val id = uuid("id")
@@ -14,7 +19,7 @@ internal object UsersTable : Table("users") {
     val avatarUrl = text("avatar_url").nullable()
     val defaultAddressId = uuid("default_address_id").nullable()
     val isAdmin = bool("is_admin").default(false)
-    val createdAt = varchar("created_at", 64).default("")
+    val createdAt = timestamp("created_at")
     override val primaryKey = PrimaryKey(id)
     init {
         uniqueIndex("users_email_idx", email)
@@ -24,7 +29,7 @@ internal object UsersTable : Table("users") {
 internal object CategoriesTable : Table("categories") {
     val id = uuid("id")
     val name = varchar("name", 255)
-    val parentId = uuid("parent_id").nullable()
+    val parentId = reference("parent_id", id, onDelete = ReferenceOption.SET_NULL).nullable()
     val iconUrl = text("icon_url").default("")
     val sortOrder = integer("sort_order").default(0)
     override val primaryKey = PrimaryKey(id)
@@ -32,7 +37,7 @@ internal object CategoriesTable : Table("categories") {
 
 internal object ProductsTable : Table("products") {
     val id = uuid("id")
-    val categoryId = uuid("category_id")
+    val categoryId = reference("category_id", CategoriesTable.id, onDelete = ReferenceOption.RESTRICT)
     val name = varchar("name", 255)
     val description = text("description").default("")
     val price = decimal("price", 12, 2)
@@ -41,13 +46,13 @@ internal object ProductsTable : Table("products") {
     val rating = double("rating").default(0.0)
     val isActive = bool("is_active").default(true)
     val soldLast30Days = integer("sold_last_30_days").default(0)
-    val createdAt = varchar("created_at", 64).default("")
+    val createdAt = timestamp("created_at")
     override val primaryKey = PrimaryKey(id)
 }
 
 internal object ProductImagesTable : Table("product_images") {
     val id = integer("id").autoIncrement()
-    val productId = uuid("product_id")
+    val productId = reference("product_id", ProductsTable.id, onDelete = ReferenceOption.CASCADE)
     val url = text("url")
     val sortOrder = integer("sort_order").default(0)
     override val primaryKey = PrimaryKey(id)
@@ -55,8 +60,8 @@ internal object ProductImagesTable : Table("product_images") {
 
 internal object CartItemsTable : Table("cart_items") {
     val id = integer("id").autoIncrement()
-    val userId = uuid("user_id")
-    val productId = uuid("product_id")
+    val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val productId = reference("product_id", ProductsTable.id, onDelete = ReferenceOption.CASCADE)
     val quantity = integer("quantity").default(0)
     override val primaryKey = PrimaryKey(id)
     init {
@@ -66,7 +71,7 @@ internal object CartItemsTable : Table("cart_items") {
 
 internal object AddressesTable : Table("addresses") {
     val id = uuid("id")
-    val userId = uuid("user_id")
+    val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
     val city = varchar("city", 255)
     val street = varchar("street", 255)
     val house = varchar("house", 64)
@@ -78,19 +83,19 @@ internal object AddressesTable : Table("addresses") {
 internal object OrdersTable : Table("orders") {
     val id = uuid("id")
     val number = integer("number")
-    val userId = uuid("user_id")
+    val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
     val status = varchar("status", 32).default("CREATED")
     val totalAmount = decimal("total_amount", 12, 2)
-    val deliveryAddressId = uuid("delivery_address_id")
+    val deliveryAddressId = reference("delivery_address_id", AddressesTable.id, onDelete = ReferenceOption.RESTRICT)
     val paymentId = uuid("payment_id").nullable()
-    val createdAt = varchar("created_at", 64).default("")
+    val createdAt = timestamp("created_at")
     val comment = text("comment").nullable()
     override val primaryKey = PrimaryKey(id)
 }
 
 internal object OrderItemsTable : Table("order_items") {
     val id = integer("id").autoIncrement()
-    val orderId = uuid("order_id")
+    val orderId = reference("order_id", OrdersTable.id, onDelete = ReferenceOption.CASCADE)
     val productId = uuid("product_id")
     val productName = varchar("product_name", 255)
     val quantity = integer("quantity")
@@ -100,8 +105,8 @@ internal object OrderItemsTable : Table("order_items") {
 
 internal object PaymentsTable : Table("payments") {
     val id = uuid("id")
-    val orderId = uuid("order_id")
-    val userId = uuid("user_id")
+    val orderId = reference("order_id", OrdersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
     val method = varchar("method", 32)
     val status = varchar("status", 32).default("PENDING")
     val amount = decimal("amount", 12, 2)
@@ -111,11 +116,11 @@ internal object PaymentsTable : Table("payments") {
 
 internal object ReviewsTable : Table("reviews") {
     val id = uuid("id")
-    val userId = uuid("user_id")
-    val productId = uuid("product_id")
+    val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val productId = reference("product_id", ProductsTable.id, onDelete = ReferenceOption.CASCADE)
     val rating = integer("rating")
     val text = text("text")
-    val createdAt = varchar("created_at", 64).default("")
+    val createdAt = timestamp("created_at")
     override val primaryKey = PrimaryKey(id)
     init {
         uniqueIndex("reviews_user_product_idx", userId, productId)
@@ -124,15 +129,15 @@ internal object ReviewsTable : Table("reviews") {
 
 internal object DevicePinsTable : Table("device_pins") {
     val id = uuid("id")
-    val userId = uuid("user_id")
+    val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
     val deviceId = uuid("device_id")
     val deviceName = varchar("device_name", 255).default("")
     val pinHash = text("pin_hash")
     val failedAttempts = integer("failed_attempts").default(0)
     val lockCount = integer("lock_count").default(0)
-    val lockedUntil = varchar("locked_until", 64).nullable()
-    val createdAt = varchar("created_at", 64).default("")
-    val lastUsedAt = varchar("last_used_at", 64).default("")
+    val lockedUntil = timestamp("locked_until").nullable()
+    val createdAt = timestamp("created_at")
+    val lastUsedAt = timestamp("last_used_at")
     override val primaryKey = PrimaryKey(id)
     init {
         uniqueIndex("device_pins_user_device_idx", userId, deviceId)

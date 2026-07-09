@@ -158,7 +158,7 @@ internal object DatabaseFactory {
                 it[ProductsTable.rating] = p.rating
                 it[ProductsTable.isActive] = true
                 it[ProductsTable.soldLast30Days] = p.soldLast30Days
-                it[ProductsTable.createdAt] = now()
+                it[ProductsTable.createdAt] = nowInstant()
             }
             ProductImagesTable.insert {
                 it[ProductImagesTable.productId] = p.id

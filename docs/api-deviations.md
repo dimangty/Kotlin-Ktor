@@ -52,11 +52,13 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 - **If `KEYCLOAK_CLIENT_SECRET` leaks, all user accounts are compromised** — the attacker can impersonate any user via token exchange.
 - **Keycloak runs in `start-dev` mode** (not production), which skips TLS and relaxed security checks.
-- **Mitigations:**
-  - Restrict token-exchange policies in Keycloak Admin Console: `Clients → shopkmp-backend → Permissions → token-exchange` — limit which users/clients can be exchanged for.
-  - Keep `KEYCLOAK_CLIENT_SECRET` as a real secret (see `.env.example`; `.env` is gitignored).
-  - For production, switch Keycloak from `start-dev` to `start` with TLS certificates.
-  - Rotate the hardcoded client secret in `docker/keycloak/realm-export.json` after initial import.
+- **Mitigations implemented:**
+  - Token-exchange policy in `realm-export.json` restricted to `default-roles-shopkmp` realm role (requires authentication to exchange).
+  - `.env.example` uses placeholder values instead of demo secrets; real secrets are in `.env` (gitignored).
+  - **Additional mitigations for production:**
+    - Keep `KEYCLOAK_CLIENT_SECRET` as a real secret (see `.env.example`; `.env` is gitignored).
+    - For production, switch Keycloak from `start-dev` to `start` with TLS certificates.
+    - Rotate the hardcoded client secret in `docker/keycloak/realm-export.json` after initial import.
 
 ### Hardcoded Realm Secrets
 
@@ -89,7 +91,7 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 | Aspect | Expected | Actual | Reason |
 |---|---|---|---|
-| Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | Root `Dockerfile` (installDist, JDK 17) | installDist produces smaller runtime; JDK 17 is LTS and sufficient; shadowJar not needed |
+| Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | `docker/backend/Dockerfile` (installDist, JDK 17) | installDist produces smaller runtime; JDK 17 is LTS and sufficient; shadowJar not needed |
 | JDK target | JDK 21 (LTS) | JVM 17 | JDK 17 is the current LTS used across all modules; bumping to 21 requires toolchain + Dockerfile changes |
 
 ## Backend Stack
@@ -101,14 +103,26 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 | OpenAPI / Swagger | Gradle plugin generation | Not implemented | Manual API docs and deviations doc are sufficient for demo; openapi-generator can be added |
 | Monitoring | Micrometer metrics | `/health` endpoint only | Health endpoint covers basic availability; full metrics require Prometheus/Grafana stack |
 | Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
-| Testcontainers | PostgreSQL + Flyway integration tests | H2 in-memory with PostgreSQL mode | H2 covers 95% of test cases; Testcontainers requires Docker in CI and is deferred |
+| Testcontainers | PostgreSQL + Flyway integration tests | H2 in-memory (primary) + Testcontainers PostgreSQL (smoke, requires Docker) | H2 covers fast unit tests with FK constraints via Exposed `reference()`; PostgresIntegrationTest covers the critical checkout flow on real PostgreSQL with Flyway migrations; Docker must be available to run Postgres tests |
 
 ## Keycloak Realm Configuration
 
 | Aspect | Expected | Actual | Reason |
 |---|---|---|---|
-| Token-exchange policy | Restricted to prevent impersonation | Default (any user can be exchanged) | Mitigated by protecting `KEYCLOAK_CLIENT_SECRET`; policy restriction requires manual Keycloak Admin Console configuration |
-| Client secret | From environment variable | Hardcoded in `realm-export.json` | Secret must be rotated post-import via Keycloak Admin Console; `.env` provides runtime override |
+| Token-exchange policy | Restricted to prevent impersonation | Restricted to `default-roles-shopkmp` realm role (all authenticated users) | Policy is scoped in `realm-export.json`; prevents anonymous token exchange while allowing PIN login flow; further restriction to specific users requires manual Keycloak Admin Console configuration |
+| Client secret | From environment variable | Hardcoded in `realm-export.json` | Secret must be rotated post-import via Keycloak Admin Console; `.env` provides runtime override; `.env.example` uses placeholders |
+
+## Products
+
+| Endpoint | Contract | Implementation | Reason |
+|---|---|---|---|
+| `GET /products/popular` | Sorted by actual sales in last 30 days | Sorted by total sales from completed/paid orders, with fallback to seed `sold_last_30_days` for products with no orders | Computes from `order_items` for PAID/COMPLETED orders; 30-day time window not yet implemented (requires timestamptz migration — V7 complete, window logic deferred) |
+
+## PIN Rules
+
+| Rule | Contract | Implementation | Reason |
+|---|---|---|---|
+| PIN must not be user's date of birth | Validated on PIN set | Not validated | User profile has no date-of-birth field; adding it requires schema, UI, and GDPR considerations beyond demo scope |
 
 ## Notes
 

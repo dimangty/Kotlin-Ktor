@@ -51,7 +51,7 @@ internal class ShopStore {
                         it[UsersTable.avatarUrl] = null
                         it[UsersTable.defaultAddressId] = null
                         it[UsersTable.isAdmin] = isAdminEmail(email)
-                        it[UsersTable.createdAt] = now()
+                        it[UsersTable.createdAt] = nowInstant()
                     }
                 }
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
@@ -83,7 +83,7 @@ internal class ShopStore {
                         it[UsersTable.avatarUrl] = null
                         it[UsersTable.defaultAddressId] = null
                         it[UsersTable.isAdmin] = isAdminEmail(email)
-                        it[UsersTable.createdAt] = now()
+                        it[UsersTable.createdAt] = nowInstant()
                     }
                     newUserId
                 }
@@ -146,7 +146,7 @@ internal class ShopStore {
                         phone = "",
                         avatarUrl = null,
                         defaultAddressId = null,
-                        createdAt = now(),
+                        createdAt = nowInstant(),
                         isAdmin = isAdmin,
                     )
                     UsersTable.insert {
@@ -269,8 +269,8 @@ internal class ShopStore {
                 it[DevicePinsTable.failedAttempts] = 0
                 it[DevicePinsTable.lockCount] = 0
                 it[DevicePinsTable.lockedUntil] = null
-                it[DevicePinsTable.createdAt] = now()
-                it[DevicePinsTable.lastUsedAt] = now()
+                it[DevicePinsTable.createdAt] = nowInstant()
+                it[DevicePinsTable.lastUsedAt] = nowInstant()
             }
         }
     }
@@ -284,12 +284,12 @@ internal class ShopStore {
                 ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "PIN is not set")
             val rec = row.toPinRecord()
             rec.lockedUntil?.let { lockedUntil ->
-                if (Instant.parse(lockedUntil).isAfter(Instant.now())) {
+                if (lockedUntil.isAfter(Instant.now())) {
                     errorToThrow = ApiException(
                         HttpStatusCode(423, "Locked"),
                         "PIN_LOCKED",
                         "PIN is locked",
-                        mapOf("lockedUntil" to lockedUntil),
+                        mapOf("lockedUntil" to lockedUntil.toString()),
                     )
                     return@transaction
                 }
@@ -303,7 +303,7 @@ internal class ShopStore {
                         DevicePinsTable.deleteWhere { DevicePinsTable.id eq uuidFrom(rec.id) }
                         errorToThrow = ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "PIN has been removed")
                     } else {
-                        val lockedUntil = Instant.now().plusSeconds(300).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+                        val lockedUntil = Instant.now().plusSeconds(300).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
                         DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(rec.id) }) {
                             it[DevicePinsTable.failedAttempts] = 0
                             it[DevicePinsTable.lockCount] = lockCount
@@ -313,7 +313,7 @@ internal class ShopStore {
                             HttpStatusCode(423, "Locked"),
                             "PIN_LOCKED",
                             "PIN is locked",
-                            mapOf("lockedUntil" to lockedUntil),
+                            mapOf("lockedUntil" to lockedUntil.toString()),
                         )
                     }
                 } else {
@@ -332,7 +332,7 @@ internal class ShopStore {
                     it[DevicePinsTable.failedAttempts] = 0
                     it[DevicePinsTable.lockCount] = 0
                     it[DevicePinsTable.lockedUntil] = null
-                    it[DevicePinsTable.lastUsedAt] = now()
+                    it[DevicePinsTable.lastUsedAt] = nowInstant()
                 }
                 succeededUserId = rec.userId
             }
@@ -375,15 +375,9 @@ internal class ShopStore {
 
     suspend fun getPinDevices(userId: String): List<DevicePinDto> = withContext(Dispatchers.IO) {
         transaction {
-            DevicePinsTable.selectAll().where { DevicePinsTable.userId eq uuidFrom(userId) }.map { row ->
-                DevicePinDto(
-                    deviceId = row[DevicePinsTable.deviceId].toString(),
-                    deviceName = row[DevicePinsTable.deviceName],
-                    createdAt = row[DevicePinsTable.createdAt],
-                    lastUsedAt = row[DevicePinsTable.lastUsedAt],
-                    lockedUntil = row[DevicePinsTable.lockedUntil],
-                )
-            }
+                DevicePinsTable.selectAll().where { DevicePinsTable.userId eq uuidFrom(userId) }.map { row ->
+                    DevicePinDto.from(row.toPinRecord())
+                }
         }
     }
 
@@ -482,12 +476,23 @@ internal class ShopStore {
     suspend fun popularProducts(limit: Int): List<ProductSummaryDto> = withContext(Dispatchers.IO) {
         transaction {
             val limitSafe = limit.coerceIn(1, 50)
-            val rows = ProductsTable.selectAll()
+            val salesByProduct = (OrderItemsTable innerJoin OrdersTable)
+                .select(OrderItemsTable.productId, OrderItemsTable.quantity.sum())
+                .where {
+                    OrdersTable.status inList listOf(OrderStatus.COMPLETED.name, OrderStatus.PAID.name)
+                }
+                .groupBy(OrderItemsTable.productId)
+                .associate { row ->
+                    row[OrderItemsTable.productId] to (row[OrderItemsTable.quantity.sum()]?.toInt() ?: 0)
+                }
+            val allActive = ProductsTable.selectAll()
                 .where { ProductsTable.isActive eq true }
-                .orderBy(ProductsTable.soldLast30Days to SortOrder.DESC)
-                .limit(limitSafe)
                 .toList()
-            rows.toProductRecords().map { it.toSummaryDto() }
+                .toProductRecords()
+            val sorted = allActive.sortedByDescending { product ->
+                salesByProduct[java.util.UUID.fromString(product.id)] ?: product.soldLast30Days
+            }.take(limitSafe)
+            sorted.map { it.toSummaryDto() }
         }
     }
 
@@ -658,8 +663,8 @@ internal class ShopStore {
                 it[OrdersTable.status] = OrderStatus.CREATED.name
                 it[OrdersTable.totalAmount] = total
                 it[OrdersTable.deliveryAddressId] = uuidFrom(request.deliveryAddressId)
-                it[OrdersTable.paymentId] = uuidFrom(paymentId)
-                it[OrdersTable.createdAt] = now()
+                it[OrdersTable.paymentId] = null
+                it[OrdersTable.createdAt] = nowInstant()
                 it[OrdersTable.comment] = request.comment
             }
             orderItems.forEach { item ->
@@ -679,6 +684,9 @@ internal class ShopStore {
                 it[PaymentsTable.status] = PaymentStatus.PENDING.name
                 it[PaymentsTable.amount] = total
                 it[PaymentsTable.transactionId] = null
+            }
+            OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
+                it[OrdersTable.paymentId] = uuidFrom(paymentId)
             }
             CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
             OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
@@ -716,13 +724,22 @@ internal class ShopStore {
 
     suspend fun cancelOrder(userId: String, orderId: String): OrderDto = withContext(Dispatchers.IO) {
         transaction {
-            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.singleOrNull()
+            val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.forUpdate().singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
             if (row[OrdersTable.userId].toString() != userId) {
                 throw ApiException(HttpStatusCode.Forbidden, "ORDER_FORBIDDEN", "Order belongs to another user")
             }
             val currentStatus = OrderStatus.valueOf(row[OrdersTable.status])
             if (currentStatus != OrderStatus.CREATED && currentStatus != OrderStatus.PAID) {
+                throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
+            }
+            val updated = OrdersTable.update({
+                (OrdersTable.id eq uuidFrom(orderId)) and
+                    (OrdersTable.status inList listOf(OrderStatus.CREATED.name, OrderStatus.PAID.name))
+            }) {
+                it[OrdersTable.status] = OrderStatus.CANCELLED.name
+            }
+            if (updated == 0) {
                 throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
             }
             // Возврат товара на склад
@@ -732,9 +749,6 @@ internal class ShopStore {
                 ProductsTable.update({ ProductsTable.id eq itemRow[OrderItemsTable.productId] }) {
                     it[ProductsTable.stock] = restoredStock
                 }
-            }
-            OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
-                it[OrdersTable.status] = OrderStatus.CANCELLED.name
             }
             // Платёж: CAPTURED/AUTHORIZED → REFUNDED, PENDING → CANCELLED
             row[OrdersTable.paymentId]?.let { paymentId ->
@@ -924,7 +938,7 @@ internal class ShopStore {
                     productId = productId,
                     rating = row[ReviewsTable.rating],
                     text = row[ReviewsTable.text],
-                    createdAt = row[ReviewsTable.createdAt],
+                    createdAt = row[ReviewsTable.createdAt].toString(),
                 )
             }
             val totalPages = if (totalItems == 0L) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
@@ -933,24 +947,29 @@ internal class ShopStore {
     }
 
     suspend fun createReview(userId: String, productId: String, request: CreateReviewRequest): ReviewDto = withContext(Dispatchers.IO) {
-        activeProduct(productId)
         if (request.rating !in 1..5 || request.text.length > 2000) {
             throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Invalid review")
         }
         transaction {
+            val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+            if (!productRow[ProductsTable.isActive]) {
+                throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
+            }
             val existing = ReviewsTable.selectAll().where {
                 (ReviewsTable.userId eq uuidFrom(userId)) and (ReviewsTable.productId eq uuidFrom(productId))
             }.singleOrNull()
             if (existing != null) {
                 throw ApiException(HttpStatusCode.Conflict, "REVIEW_EXISTS", "Review already exists")
             }
-            val hasCompletedOrder = OrdersTable.selectAll().where {
-                (OrdersTable.userId eq uuidFrom(userId)) and (OrdersTable.status eq OrderStatus.COMPLETED.name)
-            }.any { orderRow ->
-                OrderItemsTable.selectAll().where {
-                    (OrderItemsTable.orderId eq orderRow[OrdersTable.id]) and (OrderItemsTable.productId eq uuidFrom(productId))
-                }.any()
-            }
+            val hasCompletedOrder = (OrderItemsTable innerJoin OrdersTable)
+                .select(OrderItemsTable.id)
+                .where {
+                    (OrdersTable.userId eq uuidFrom(userId)) and
+                        (OrdersTable.status eq OrderStatus.COMPLETED.name) and
+                        (OrderItemsTable.productId eq uuidFrom(productId))
+                }
+                .any()
             if (!hasCompletedOrder) {
                 throw ApiException(HttpStatusCode.Forbidden, "PURCHASE_REQUIRED", "Completed purchase is required")
             }
@@ -961,7 +980,7 @@ internal class ShopStore {
                 it[ReviewsTable.productId] = uuidFrom(productId)
                 it[ReviewsTable.rating] = request.rating
                 it[ReviewsTable.text] = request.text.trim()
-                it[ReviewsTable.createdAt] = now()
+                it[ReviewsTable.createdAt] = nowInstant()
             }
             recalculateRating(productId)
             val user = requireUser(userId)
@@ -1185,7 +1204,7 @@ private fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
         totalAmount = this[OrdersTable.totalAmount],
         deliveryAddressId = this[OrdersTable.deliveryAddressId].toString(),
         paymentId = this[OrdersTable.paymentId]?.toString(),
-        createdAt = this[OrdersTable.createdAt],
+        createdAt = this[OrdersTable.createdAt].toString(),
         comment = this[OrdersTable.comment],
     )
 }
@@ -1216,7 +1235,7 @@ private fun List<org.jetbrains.exposed.sql.ResultRow>.toOrderDtos(): List<OrderD
             totalAmount = row[OrdersTable.totalAmount],
             deliveryAddressId = row[OrdersTable.deliveryAddressId].toString(),
             paymentId = row[OrdersTable.paymentId]?.toString(),
-            createdAt = row[OrdersTable.createdAt],
+            createdAt = row[OrdersTable.createdAt].toString(),
             comment = row[OrdersTable.comment],
         )
     }
