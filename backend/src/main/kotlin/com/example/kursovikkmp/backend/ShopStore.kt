@@ -357,6 +357,7 @@ internal class ShopStore {
             }) {
                 it[DevicePinsTable.pinHash] = PinHashes.hash(request.newPin)
                 it[DevicePinsTable.failedAttempts] = 0
+                it[DevicePinsTable.lockCount] = 0
                 it[DevicePinsTable.lockedUntil] = null
             }
         }
@@ -531,10 +532,25 @@ internal class ShopStore {
                     it[CartItemsTable.quantity] = nextQuantity
                 }
             } else {
-                CartItemsTable.insert {
-                    it[CartItemsTable.userId] = uuidFrom(userId)
-                    it[CartItemsTable.productId] = uuidFrom(request.productId)
-                    it[CartItemsTable.quantity] = nextQuantity
+                try {
+                    CartItemsTable.insert {
+                        it[CartItemsTable.userId] = uuidFrom(userId)
+                        it[CartItemsTable.productId] = uuidFrom(request.productId)
+                        it[CartItemsTable.quantity] = nextQuantity
+                    }
+                } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                    val currentRow = CartItemsTable.selectAll().where {
+                        (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
+                    }.single()
+                    val mergedQuantity = currentRow[CartItemsTable.quantity] + request.quantity
+                    if (mergedQuantity > product[ProductsTable.stock]) {
+                        throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
+                    }
+                    CartItemsTable.update({
+                        (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
+                    }) {
+                        it[CartItemsTable.quantity] = mergedQuantity
+                    }
                 }
             }
         }
@@ -606,24 +622,26 @@ internal class ShopStore {
 
             val orderItems = cartItems.map { row ->
                 val productId = row[CartItemsTable.productId].toString()
-                val product = activeProduct(productId)
-                OrderItemDto(productId, product.name, row[CartItemsTable.quantity], product.salePrice())
-            }
-            orderItems.forEach { item ->
-                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(item.productId) }.forUpdate().singleOrNull()
+                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.forUpdate().singleOrNull()
                     ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-                if (productRow[ProductsTable.stock] < item.quantity) {
+                if (!productRow[ProductsTable.isActive]) {
+                    throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
+                }
+                val stock = productRow[ProductsTable.stock]
+                val quantity = row[CartItemsTable.quantity]
+                if (stock < quantity) {
                     throw ApiException(
                         HttpStatusCode.Conflict,
                         "OUT_OF_STOCK",
-                        "Item ${item.productName} is out of stock",
-                        mapOf("items" to item.productId),
+                        "Item ${productRow[ProductsTable.name]} is out of stock",
+                        mapOf("items" to productId),
                     )
                 }
-                val newStock = productRow[ProductsTable.stock] - item.quantity
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(item.productId) }) {
-                    it[ProductsTable.stock] = newStock
+                val price = productRow[ProductsTable.discountPrice] ?: productRow[ProductsTable.price]
+                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
+                    it[ProductsTable.stock] = stock - quantity
                 }
+                OrderItemDto(productId, productRow[ProductsTable.name], quantity, price)
             }
 
             val orderId = uuid()

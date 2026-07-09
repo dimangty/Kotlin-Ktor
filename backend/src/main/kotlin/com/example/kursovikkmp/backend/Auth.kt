@@ -278,7 +278,11 @@ internal class KeycloakAuthBackend private constructor(
     }
 
     private suspend fun tokenRequest(params: Map<String, String>): KeycloakTokenPayload {
-        val response = postForm("$issuer/protocol/openid-connect/token", params)
+        val (status, response) = postFormRaw("$issuer/protocol/openid-connect/token", params)
+        if (status != 200) {
+            val isRefresh = params["grant_type"] == "refresh_token"
+            throw mapKeycloakTokenError(status, response, isRefresh)
+        }
         val body = json.parseToJsonElement(response).jsonObject
         return KeycloakTokenPayload(
             accessToken = body["access_token"]?.jsonPrimitive?.content
@@ -289,7 +293,28 @@ internal class KeycloakAuthBackend private constructor(
         )
     }
 
-    private suspend fun postForm(url: String, params: Map<String, String>, expected: Set<Int> = setOf(200)): String = withContext(Dispatchers.IO) {
+    private fun mapKeycloakTokenError(status: Int, body: String, isRefresh: Boolean = false): ApiException {
+        val parsed = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+        val errorCode = parsed?.get("error")?.jsonPrimitive?.content
+        val errorDescription = parsed?.get("error_description")?.jsonPrimitive?.content.orEmpty()
+        val isAccountLocked = errorDescription.contains("disabled", ignoreCase = true) ||
+            errorDescription.contains("locked", ignoreCase = true) ||
+            errorDescription.contains("temporarily", ignoreCase = true)
+        return when {
+            isAccountLocked ->
+                ApiException(HttpStatusCode(423, "Locked"), "ACCOUNT_LOCKED", errorDescription.ifBlank { "Account is locked or disabled" })
+            status in 400..401 && errorCode == "invalid_grant" && isRefresh ->
+                ApiException(HttpStatusCode.Unauthorized, "INVALID_REFRESH_TOKEN", "Invalid refresh token")
+            status in 400..401 && errorCode == "invalid_grant" ->
+                ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+            status in 400..401 && errorCode == "invalid_client" ->
+                ApiException(HttpStatusCode.Unauthorized, "INVALID_CLIENT", "Invalid client credentials")
+            else ->
+                ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", body)
+        }
+    }
+
+    private suspend fun postFormRaw(url: String, params: Map<String, String>): Pair<Int, String> = withContext(Dispatchers.IO) {
         val response = client.send(
             HttpRequest.newBuilder(URI.create(url))
                 .header(HttpHeaders.ContentType, "application/x-www-form-urlencoded")
@@ -297,10 +322,15 @@ internal class KeycloakAuthBackend private constructor(
                 .build(),
             HttpResponse.BodyHandlers.ofString(),
         )
-        if (response.statusCode() !in expected) {
-            throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", response.body())
+        response.statusCode() to response.body()
+    }
+
+    private suspend fun postForm(url: String, params: Map<String, String>, expected: Set<Int> = setOf(200)): String {
+        val (status, body) = postFormRaw(url, params)
+        if (status !in expected) {
+            throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", body)
         }
-        response.body()
+        return body
     }
 
     private suspend fun verifyJwt(token: String) {

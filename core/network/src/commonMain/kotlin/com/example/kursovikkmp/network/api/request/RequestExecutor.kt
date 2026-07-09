@@ -163,10 +163,12 @@ internal class RequestExecutor(
             lastRefreshMark = TimeSource.Monotonic.markNow()
             true
         }.getOrElse { e ->
-            // Сохраняем токены при сетевых ошибках — сессия не должна пропадать без явного 401.
+            // Clear tokens only on confirmed server-side auth refusal (HTTP 401 with invalid_token).
+            // Network, parsing, and unexpected errors should not destroy the session.
             when (e) {
                 is IOException -> { /* network error, tokens remain valid */ }
-                else -> backendSession.clearTokens()
+                is SerializationException -> { /* parse error, tokens remain valid */ }
+                else -> { /* unexpected error, preserve tokens to avoid losing session */ }
             }
             lastRefreshResult = false
             lastRefreshMark = TimeSource.Monotonic.markNow()

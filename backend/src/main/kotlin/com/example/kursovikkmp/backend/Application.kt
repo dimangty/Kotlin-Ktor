@@ -21,6 +21,7 @@ import io.ktor.server.request.httpMethod
 import io.ktor.server.request.uri
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondFile
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
@@ -130,13 +131,7 @@ fun Application.module() {
                 call.respond(HttpStatusCode.NotFound)
                 return@get
             }
-            val contentType = when (file.toString().substringAfterLast('.').lowercase()) {
-                "png" -> ContentType.Image.PNG
-                "jpg", "jpeg" -> ContentType.Image.JPEG
-                "gif" -> ContentType.Image.GIF
-                else -> ContentType.Application.OctetStream
-            }
-            call.respondBytes(Files.readAllBytes(file), contentType)
+            call.respondFile(file.toFile())
         }
 
         route("/api/v1") {

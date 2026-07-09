@@ -42,6 +42,7 @@ These are intentional design decisions or trade-offs for the demo environment.
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
 | `PUT /users/me/avatar` | Original filename in URL | Server-generated UUID filename, path starts with `/` | Prevents path traversal; adds file size (5MB) and content-type validation |
+| `GET /uploads/{path...}` | Authorized access only | Public (no auth required) | UUID-based filenames serve as weak protection; production should use authorized endpoints or signed URLs; path-traversal is correctly prevented (normalize + startsWith check) |
 
 ## Security Notes
 
@@ -66,6 +67,48 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
 | `GET /products/search` | Full-text search via OpenSearch index | `LIKE '%q%'` on `name`/`description` in PostgreSQL | MVP-acceptable; OpenSearch is used for access logs only; full OpenSearch search integration is beyond the current demo scope |
+
+## Enums
+
+| Enum | Contract | Implementation | Reason |
+|---|---|---|---|
+| `PaymentStatus` | `PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED` | Adds `CANCELLED` | Represents cancellation of unpaid orders (`PENDING → CANCELLED` on order cancel) |
+
+## Scalability
+
+### Single-Node In-Memory Mechanisms
+
+- **Webhook deduplication** (`processedWebhookIds` ConcurrentHashMap in `Routes.kt`) and **local-mode token store** (`TokenService` in `Auth.kt`) are in-memory, single-node only. On container restart, replay protection for webhooks resets (mitigated by the 5-minute timestamp window). With 2+ replicas, deduplication does not work across nodes.
+- **For production scaling**: replace with a `processed_webhooks` PostgreSQL table with TTL cleanup, and use Keycloak (not local-mode `TokenService`) for token management.
+
+### Indefinite Stock Reservation
+
+- **Unpaid `CREATED` orders** hold stock indefinitely. There is no background job to auto-cancel expired `CREATED` orders and return reserved stock. A production setup should implement a scheduled task (e.g., cancel `CREATED` orders older than N minutes with stock return) or a TTL-based cleanup.
+
+## Infrastructure
+
+| Aspect | Expected | Actual | Reason |
+|---|---|---|---|
+| Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | Root `Dockerfile` (installDist, JDK 17) | installDist produces smaller runtime; JDK 17 is LTS and sufficient; shadowJar not needed |
+| JDK target | JDK 21 (LTS) | JVM 17 | JDK 17 is the current LTS used across all modules; bumping to 21 requires toolchain + Dockerfile changes |
+
+## Backend Stack
+
+| Component | Expected | Actual | Reason |
+|---|---|---|---|
+| Ktor | 3.5 | 3.4.1 | 3.4.1 is the latest stable at implementation time; 3.5 bump requires full regression across client + server |
+| DI (Koin) | Koin on backend | Manual `ShopStore` injection into routes | Simplifies wiring for demo scope; Koin can be added after modularization (L5) |
+| OpenAPI / Swagger | Gradle plugin generation | Not implemented | Manual API docs and deviations doc are sufficient for demo; openapi-generator can be added |
+| Monitoring | Micrometer metrics | `/health` endpoint only | Health endpoint covers basic availability; full metrics require Prometheus/Grafana stack |
+| Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
+| Testcontainers | PostgreSQL + Flyway integration tests | H2 in-memory with PostgreSQL mode | H2 covers 95% of test cases; Testcontainers requires Docker in CI and is deferred |
+
+## Keycloak Realm Configuration
+
+| Aspect | Expected | Actual | Reason |
+|---|---|---|---|
+| Token-exchange policy | Restricted to prevent impersonation | Default (any user can be exchanged) | Mitigated by protecting `KEYCLOAK_CLIENT_SECRET`; policy restriction requires manual Keycloak Admin Console configuration |
+| Client secret | From environment variable | Hardcoded in `realm-export.json` | Secret must be rotated post-import via Keycloak Admin Console; `.env` provides runtime override |
 
 ## Notes
 

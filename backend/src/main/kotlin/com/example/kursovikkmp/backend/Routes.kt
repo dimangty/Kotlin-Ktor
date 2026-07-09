@@ -18,6 +18,8 @@ import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.time.Instant
 import javax.crypto.Mac
@@ -99,34 +101,26 @@ internal fun Route.userRoutes(store: ShopStore) {
                     throw ApiException(HttpStatusCode.PayloadTooLarge, "FILE_TOO_LARGE", "File exceeds 5 MB limit")
                 }
                 var fileBytes: ByteArray? = null
-                var contentTypeReceived: String? = null
                 call.receiveMultipart().forEachPart { part ->
                     if (part is PartData.FileItem) {
-                        contentTypeReceived = part.contentType?.toString()
-                        if (contentTypeReceived == null || !contentTypeReceived!!.startsWith("image/")) {
+                        try {
+                            val contentTypeReceived = part.contentType?.toString()
+                            if (contentTypeReceived != null && !contentTypeReceived.startsWith("image/")) {
+                                throw ApiException(HttpStatusCode.UnsupportedMediaType, "INVALID_FILE_TYPE", "Only image files are allowed")
+                            }
+                            fileBytes = readStreamWithLimit(part.streamProvider(), 5 * 1024 * 1024)
+                        } finally {
                             part.dispose()
-                            throw ApiException(HttpStatusCode.UnsupportedMediaType, "INVALID_FILE_TYPE", "Only image files are allowed")
                         }
-                        fileBytes = part.streamProvider().readBytes()
-                        if (fileBytes!!.size > 5 * 1024 * 1024) {
-                            part.dispose()
-                            throw ApiException(HttpStatusCode.PayloadTooLarge, "FILE_TOO_LARGE", "File exceeds 5 MB limit")
-                        }
+                    } else {
+                        part.dispose()
                     }
-                    part.dispose()
                 }
-                if (fileBytes == null) {
+                if (fileBytes == null || fileBytes.isEmpty()) {
                     throw ApiException(HttpStatusCode.BadRequest, "FILE_REQUIRED", "No file uploaded")
                 }
-                val ext = contentTypeReceived?.let {
-                    when {
-                        it.contains("png") -> "png"
-                        it.contains("jpeg") || it.contains("jpg") -> "jpg"
-                        it.contains("gif") -> "gif"
-                        it.contains("webp") -> "webp"
-                        else -> "png"
-                    }
-                } ?: "png"
+                val ext = detectImageFormat(fileBytes)
+                    ?: throw ApiException(HttpStatusCode.UnsupportedMediaType, "INVALID_FILE_TYPE", "File is not a recognized image format")
                 val serverName = "${uuid()}.$ext"
                 saveAvatar(user.id, serverName, fileBytes)
                 "/uploads/users/${user.id}/$serverName"
@@ -420,4 +414,39 @@ private fun saveAvatar(userId: String, fileName: String, data: ByteArray?) {
     val userDir = baseDir.resolve("users").resolve(userId)
     java.nio.file.Files.createDirectories(userDir)
     java.nio.file.Files.write(userDir.resolve(fileName), data)
+}
+
+private fun readStreamWithLimit(input: InputStream, maxBytes: Int): ByteArray {
+    val buffer = ByteArrayOutputStream()
+    val chunk = ByteArray(8192)
+    var total = 0
+    var count: Int
+    try {
+        while (input.read(chunk).also { count = it } != -1) {
+            total += count
+            if (total > maxBytes) {
+                throw ApiException(HttpStatusCode.PayloadTooLarge, "FILE_TOO_LARGE", "File exceeds 5 MB limit")
+            }
+            buffer.write(chunk, 0, count)
+        }
+    } finally {
+        input.close()
+    }
+    return buffer.toByteArray()
+}
+
+private val pngSig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+private val jpegSig = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
+private val gif87a = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x37, 0x61)
+private val gif89a = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61)
+private val webpSig = byteArrayOf(0x52, 0x49, 0x46, 0x46)
+
+private fun detectImageFormat(bytes: ByteArray): String? {
+    val head = bytes.take(12).toByteArray()
+    if (head.size >= 8 && head.copyOfRange(0, 8).contentEquals(pngSig)) return "png"
+    if (head.size >= 3 && head.copyOfRange(0, 3).contentEquals(jpegSig)) return "jpg"
+    if (head.size >= 6 && (head.copyOfRange(0, 6).contentEquals(gif87a) || head.copyOfRange(0, 6).contentEquals(gif89a))) return "gif"
+    if (head.size >= 4 && head.copyOfRange(0, 4).contentEquals(webpSig) && head.size >= 12 &&
+        head.copyOfRange(8, 12).contentEquals(byteArrayOf(0x57, 0x45, 0x42, 0x50))) return "webp" // RIFF + WEBP
+    return null
 }

@@ -149,6 +149,79 @@ class ApplicationTest {
     }
 
     @Test
+    fun addingSameProductToCartTwiceSumsQuantity() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"cartdup@example.com","password":"S3cret!pass","fullName":"Cart Dup","phone":"+79130000303"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+        val first = client.postJson(
+            "/api/v1/cart/items",
+            """{"productId":"$productId","quantity":1}""",
+            accessToken,
+        )
+        assertEquals(HttpStatusCode.OK, first.status)
+
+        val second = client.postJson(
+            "/api/v1/cart/items",
+            """{"productId":"$productId","quantity":2}""",
+            accessToken,
+        )
+        assertEquals(HttpStatusCode.OK, second.status)
+        val items = second.bodyJson().jsonObject["items"]?.jsonArray
+        assertNotNull(items)
+        assertEquals(1, items.size)
+        assertEquals(3, items[0].jsonObject["quantity"]?.jsonPrimitive?.content?.toInt())
+    }
+
+    @Test
+    fun orderUsesDiscountPriceFromForUpdateSnapshot() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"discount@example.com","password":"S3cret!pass","fullName":"Discount User","phone":"+79130000304"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val address = client.postJson(
+            "/api/v1/addresses",
+            """{"city":"Moscow","street":"Tver","house":"1","apartment":"1"}""",
+            accessToken,
+        )
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        val discountProductId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"
+        client.postJson(
+            "/api/v1/cart/items",
+            """{"productId":"$discountProductId","quantity":1}""",
+            accessToken,
+        )
+        val cart = client.get("/api/v1/cart") { bearerAuth(accessToken) }
+        assertEquals("3490", cart.bodyJson().jsonObject["totalAmount"]?.jsonPrimitive?.content)
+
+        val order = client.postJson(
+            "/api/v1/orders",
+            """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""",
+            accessToken,
+        )
+        assertEquals(HttpStatusCode.Created, order.status)
+        val orderBody = order.bodyJson().jsonObject
+        assertEquals("3490", orderBody["totalAmount"]?.jsonPrimitive?.content)
+        val items = orderBody["items"]?.jsonArray
+        assertNotNull(items)
+        assertEquals(1, items.size)
+        assertEquals("3490", items[0].jsonObject["priceSnapshot"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun protectedEndpointsRejectMissingBearerTokenAndAdminRoutesCheckRole() = testApplication {
         System.setProperty("shopkmp.admin.emails", "admin@example.com")
         application { module() }
@@ -515,6 +588,28 @@ class ApplicationTest {
         val fetch = client.get(avatarUrl)
         assertEquals(HttpStatusCode.OK, fetch.status)
         assertTrue(fetch.headers[HttpHeaders.ContentType]?.contains("image/png") == true)
+    }
+
+    @Test
+    fun avatarUploadRejectsInvalidImageFormat() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avinvalid@example.com","password":"S3cret!pass","fullName":"Invalid Avatar","phone":"+79130000302"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val nonImageBytes = "this is not an image file at all".encodeToByteArray()
+        val boundary = "testBoundary789"
+        val body = buildMultipartBody(boundary, "file", "notimage.png", "image/png", nonImageBytes)
+        val uploadResp = client.put("/api/v1/users/me/avatar") {
+            bearerAuth(accessToken)
+            contentType(ContentType.parse("multipart/form-data; boundary=$boundary"))
+            setBody(body)
+        }
+        assertEquals(HttpStatusCode.UnsupportedMediaType, uploadResp.status)
+        assertEquals("INVALID_FILE_TYPE", uploadResp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
     @Test
