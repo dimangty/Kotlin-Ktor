@@ -17,6 +17,8 @@ RUN ./gradlew :backend:installDist --no-daemon
 
 FROM eclipse-temurin:21-jre-alpine
 
+RUN apk add --no-cache fontconfig ttf-dejavu
+
 RUN adduser -D -u 10001 app && \
     mkdir -p /var/log/shopkmp /var/uploads/shopkmp && \
     chown -R app:app /var/log/shopkmp /var/uploads/shopkmp

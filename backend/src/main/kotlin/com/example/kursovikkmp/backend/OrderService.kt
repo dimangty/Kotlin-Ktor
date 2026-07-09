@@ -193,10 +193,12 @@ internal class OrderService {
     suspend fun cancelExpiredOrders(olderThanMinutes: Int): Int = withContext(Dispatchers.IO) {
         transaction {
             val cutoff = Instant.now().minusSeconds(olderThanMinutes * 60L)
-            val expiredRows = OrdersTable.selectAll()
+            val expiredRows = (OrdersTable innerJoin PaymentsTable)
+                .selectAll()
                 .where {
                     (OrdersTable.status eq OrderStatus.CREATED.name) and
-                        (OrdersTable.createdAt less cutoff)
+                        (OrdersTable.createdAt less cutoff) and
+                        (PaymentsTable.status eq PaymentStatus.PENDING.name)
                 }
                 .forUpdate()
                 .toList()

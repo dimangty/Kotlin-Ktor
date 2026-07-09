@@ -588,9 +588,14 @@ class ApplicationTest {
         assertTrue(avatarUrl.startsWith("/uploads/users/"))
         assertTrue(avatarUrl.endsWith(".png"))
 
-        val fetch = client.get(avatarUrl)
+        val fetch = client.get(avatarUrl) {
+            bearerAuth(accessToken)
+        }
         assertEquals(HttpStatusCode.OK, fetch.status)
         assertTrue(fetch.headers[HttpHeaders.ContentType]?.contains("image/png") == true)
+
+        val fetchNoAuth = client.get(avatarUrl)
+        assertEquals(HttpStatusCode.Unauthorized, fetchNoAuth.status)
     }
 
     @Test
@@ -1058,6 +1063,252 @@ class ApplicationTest {
 
         assertTrue(Passwords.verify("Leg@cyPW1!", legacyPbkdf))
         assertTrue(!Passwords.verify("WrongPW01", legacyPbkdf))
+    }
+
+    @Test
+    fun cardConfirmPaymentSetsAuthorizedAndOrderStaysCreated() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"card@example.com","password":"S3cret!pass","fullName":"Card User","phone":"+79130000800"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Arbat","house":"5","apartment":"10"}""", accessToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", accessToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        assertEquals(HttpStatusCode.Created, order.status)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+        assertNotNull(orderId)
+
+        val confirm = client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.OK, confirm.status)
+        assertEquals("AUTHORIZED", confirm.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+        assertNotNull(confirm.bodyJson().jsonObject["paymentUrl"]?.jsonPrimitive?.content)
+
+        val getOrder = client.get("/api/v1/orders/$orderId") { bearerAuth(accessToken) }
+        assertEquals("CREATED", getOrder.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val getPayment = client.get("/api/v1/payments/$paymentId") { bearerAuth(accessToken) }
+        assertEquals("AUTHORIZED", getPayment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun confirmPaymentOnAlreadyAuthorizedReturns409() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"card2@example.com","password":"S3cret!pass","fullName":"Card2 User","phone":"+79130000801"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Arbat","house":"6","apartment":"11"}""", accessToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", accessToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+
+        client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+        val confirm2 = client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.Conflict, confirm2.status)
+        assertEquals("INVALID_PAYMENT_STATUS", confirm2.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun addCartItemExceedingStockReturns409() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"cartstock@example.com","password":"S3cret!pass","fullName":"CartStock","phone":"+79130000802"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val resp = client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":100000}""", accessToken)
+        assertEquals(HttpStatusCode.Conflict, resp.status)
+        assertEquals("OUT_OF_STOCK", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun addCartItemNonExistentProductReturns404() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"cartmissing@example.com","password":"S3cret!pass","fullName":"CartMissing","phone":"+79130000803"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val nonExistentProductId = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        val resp = client.postJson("/api/v1/cart/items", """{"productId":"$nonExistentProductId","quantity":1}""", accessToken)
+        assertEquals(HttpStatusCode.NotFound, resp.status)
+        assertEquals("PRODUCT_NOT_FOUND", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun deleteAddressUsedByActiveOrderReturns409() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"addrinuse@example.com","password":"S3cret!pass","fullName":"AddrInUse","phone":"+79130000804"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Pushkina","house":"10","apartment":"5"}""", accessToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", accessToken)
+        client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+
+        val delete = client.delete("/api/v1/addresses/$addressId") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.Conflict, delete.status)
+        assertEquals("ADDRESS_IN_USE", delete.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun cancelOrderReturnsStock() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"cancelstock@example.com","password":"S3cret!pass","fullName":"CancelStock","phone":"+79130000805"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+        val before = client.get("/api/v1/products/$productId") { bearerAuth(accessToken) }
+        val stockBefore = before.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Lenina","house":"1","apartment":"1"}""", accessToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", accessToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(orderId)
+
+        client.post("/api/v1/orders/$orderId/cancel") { bearerAuth(accessToken) }
+        val after = client.get("/api/v1/products/$productId") { bearerAuth(accessToken) }
+        val stockAfter = after.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+        assertEquals(stockBefore, stockAfter)
+    }
+
+    @Test
+    fun orderStatusTransitionsRejectInvalidMoves() = testApplication {
+        System.setProperty("shopkmp.admin.emails", "admin@shopkmp.local")
+        application { module() }
+
+        val adminToken = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"admin@shopkmp.local","password":"AdminPass!1","fullName":"Admin","phone":"+79130000999"}""",
+        ).bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(adminToken)
+
+        val userToken = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"noadmin@example.com","password":"S3cret!pass","fullName":"NoAdmin","phone":"+79130000806"}""",
+        ).bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(userToken)
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Test","house":"1","apartment":"1"}""", userToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", userToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"ON_DELIVERY"}""", userToken)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+        assertNotNull(orderId)
+
+        client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(userToken) }
+
+        val nonAdminAttempt = client.post("/api/v1/orders/$orderId/status") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(userToken)
+            setBody("""{"status":"ASSEMBLING"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, nonAdminAttempt.status)
+
+        val validTransition = client.post("/api/v1/orders/$orderId/status") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(adminToken)
+            setBody("""{"status":"ASSEMBLING"}""")
+        }
+        assertEquals(HttpStatusCode.OK, validTransition.status)
+        assertEquals("ASSEMBLING", validTransition.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val skipTransition = client.post("/api/v1/orders/$orderId/status") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(adminToken)
+            setBody("""{"status":"COMPLETED"}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, skipTransition.status)
+        assertEquals("INVALID_STATUS_TRANSITION", skipTransition.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+
+        System.clearProperty("shopkmp.admin.emails")
+    }
+
+    @Test
+    fun cancelOrderOnAuthorizedCardPaymentRefundsAndReturnsStock() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"cardcancel@example.com","password":"S3cret!pass","fullName":"CardCancel","phone":"+79130000807"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+        val before = client.get("/api/v1/products/$productId") { bearerAuth(accessToken) }
+        val stockBefore = before.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Gorky","house":"3","apartment":"7"}""", accessToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", accessToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+        assertNotNull(orderId)
+
+        client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+
+        val getPayment = client.get("/api/v1/payments/$paymentId") { bearerAuth(accessToken) }
+        assertEquals("AUTHORIZED", getPayment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val cancel = client.post("/api/v1/orders/$orderId/cancel") { bearerAuth(accessToken) }
+        assertEquals(HttpStatusCode.OK, cancel.status)
+        assertEquals("CANCELLED", cancel.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val paymentAfter = client.get("/api/v1/payments/$paymentId") { bearerAuth(accessToken) }
+        assertEquals("REFUNDED", paymentAfter.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val after = client.get("/api/v1/products/$productId") { bearerAuth(accessToken) }
+        val stockAfter = after.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+        assertEquals(stockBefore, stockAfter)
     }
 
     private fun hmacHex(secret: String, body: String): String {

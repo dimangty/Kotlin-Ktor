@@ -123,8 +123,13 @@ internal class ShopStore {
     }
 
     suspend fun logout(userId: String, refreshToken: String?) = withContext(Dispatchers.IO) {
-        if (keycloak != null && refreshToken != null) {
-            keycloak.logout(refreshToken)
+        val kc = keycloak
+        if (kc != null) {
+            if (refreshToken != null) {
+                kc.logout(refreshToken)
+            } else {
+                kc.logoutAllSessions(userId)
+            }
         } else {
             sessions.logout(userId, refreshToken)
         }
@@ -490,26 +495,32 @@ internal class ShopStore {
         transaction {
             val limitSafe = limit.coerceIn(1, 50)
             val thirtyDaysAgo = Instant.now().minusSeconds(30L * 86400L)
-            val salesMap = (OrderItemsTable innerJoin OrdersTable)
-                .select(OrderItemsTable.productId, OrderItemsTable.quantity.sum())
-                .where {
-                    (OrdersTable.status inList listOf(OrderStatus.COMPLETED.name, OrderStatus.PAID.name)) and
-                        (OrdersTable.createdAt greaterEq thirtyDaysAgo)
-                }
-                .groupBy(OrderItemsTable.productId)
-                .associate { row ->
-                    row[OrderItemsTable.productId] to (row[OrderItemsTable.quantity.sum()]?.toInt() ?: 0)
-                }
-            val allActive = ProductsTable.selectAll()
-                .where { ProductsTable.isActive eq true }
+            val tsLiteral = thirtyDaysAgo.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+            val productIds = exec("""
+                SELECT p.id FROM products p
+                LEFT JOIN (
+                    SELECT oi.product_id, SUM(oi.quantity) AS total_qty
+                    FROM order_items oi
+                    INNER JOIN orders o ON o.id = oi.order_id
+                    WHERE o.status IN ('COMPLETED', 'PAID')
+                      AND o.created_at >= TIMESTAMP '$tsLiteral'
+                    GROUP BY oi.product_id
+                ) s ON p.id = s.product_id
+                WHERE p.is_active = TRUE
+                ORDER BY COALESCE(total_qty * 1000000 + CAST(p.sold_last_30_days AS BIGINT), CAST(p.sold_last_30_days AS BIGINT)) DESC
+                LIMIT $limitSafe
+            """.trimIndent()) { rs ->
+                val ids = mutableListOf<java.util.UUID>()
+                while (rs.next()) ids.add(rs.getObject(1) as java.util.UUID)
+                ids
+            } ?: return@transaction emptyList<ProductSummaryDto>()
+            val sortOrder = productIds.withIndex().associate { it.value to it.index }
+            ProductsTable.selectAll()
+                .where { ProductsTable.id inList productIds }
                 .toList()
                 .toProductRecords()
-            val sorted = allActive.sortedByDescending { product ->
-                val realSales = salesMap[java.util.UUID.fromString(product.id)] ?: 0
-                if (realSales > 0) realSales * 1_000_000L + product.soldLast30Days
-                else product.soldLast30Days.toLong()
-            }.take(limitSafe)
-            sorted.map { it.toSummaryDto() }
+                .sortedBy { sortOrder[java.util.UUID.fromString(it.id)] ?: Int.MAX_VALUE }
+                .map { it.toSummaryDto() }
         }
     }
 

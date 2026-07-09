@@ -26,6 +26,9 @@ services:
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?PAYMENT_WEBHOOK_SECRET must be set in .env}
       ADMIN_EMAILS: admin@shopkmp.local
       UPLOADS_DIR: /var/uploads/shopkmp
+      ADMIN_AUDIT_LOG_PATH: /var/log/shopkmp/shopkmp.admin-audit.log
+      REDIS_URL: redis://redis:6379
+      TRUSTED_PROXIES: ""
     volumes:
       # Ktor backend пишет JSON access-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
       - app_logs:/var/log/shopkmp
@@ -143,6 +146,20 @@ services:
       test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
       interval: 20s
       timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - shopkmp-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: shopkmp-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
       retries: 5
     restart: unless-stopped
     networks:

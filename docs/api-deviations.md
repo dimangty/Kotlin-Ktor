@@ -16,6 +16,7 @@ These are intentional design decisions or trade-offs for the demo environment.
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
 | `GET /cart` | `CartDto.id` and `CartDto.updatedAt` are persisted fields | `id = userId`, `updatedAt = now()` computed on the fly | Cart is not a first-class entity in the current schema; these values are derived from cart items |
+| `CartItemDto.priceSnapshot` | Stable snapshot frozen at checkout | Re-set to current product sale price on every add/update | cart `priceSnapshot` intentionally tracks the live product price (discount price if set) on every add/update until checkout freezes it into `order_items.price_snapshot`. The name is retained for schema compatibility; it is not a stable snapshot during cart lifetime. |
 
 ## Session
 
@@ -43,13 +44,15 @@ These are intentional design decisions or trade-offs for the demo environment.
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
 | `PUT /users/me/avatar` | Original filename in URL | Server-generated UUID filename, path starts with `/` | Prevents path traversal; adds file size (5MB) and content-type validation |
-| `GET /uploads/{path...}` | Authorized access only | Public (no auth required) | UUID-based filenames serve as weak protection; production should use authorized endpoints or signed URLs; path-traversal is correctly prevented (normalize + startsWith check) |
+| `GET /uploads/{path...}` | Authorized access only | Authenticated access required for `/uploads/users/**`; all authenticated users can view avatars | UUID-based filenames provide additional obscurity; path-traversal is correctly prevented (normalize + startsWith check); non-user paths remain public |
 
 ## Security Notes
 
-### Token Exchange Impersonation Risk (M8)
+### Token Exchange Impersonation Risk (M8) — TOP OPERATIONAL RISK
 
-PIN authentication uses Keycloak's token exchange with `requested_subject` (legacy impersonation flow). The `shopkmp-backend` service client can issue tokens on behalf of any user. Implications:
+PIN authentication uses Keycloak's token exchange with `requested_subject` (legacy impersonation flow). The `shopkmp-backend` service client can issue tokens on behalf of any user. **This is the highest-blast-radius item in the design.**
+
+Implications:
 
 - **If `KEYCLOAK_CLIENT_SECRET` leaks, all user accounts are compromised** — the attacker can impersonate any user via token exchange.
 - **Keycloak runs in `start` mode (production) with TLS enabled** (self-signed certificate for demo). The `start-dev` mode is no longer used.
@@ -58,10 +61,14 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
   - Client secret and admin password are injected from environment variables at import time via `entrypoint.sh` — no hardcoded secrets in the realm export.
   - The entrypoint script grants the `token-exchange` role to the backend service account after startup.
   - `.env.example` uses placeholder values; real secrets are in `.env` (gitignored).
-  - **Additional mitigations for production:**
-    - Keep `KEYCLOAK_CLIENT_SECRET` as a real secret (see `.env.example`; `.env` is gitignored).
-    - Replace self-signed TLS certificate with a CA-signed certificate.
-    - Rotate the client secret periodically via Keycloak Admin Console.
+  - `docker-compose.yml` uses `:?error` fail-fast for all secrets — the stack refuses to start without them.
+  - IP rate-limiting now covers PIN endpoints (see M1/M2: `AuthRateLimiter` + Redis + `X-Forwarded-For`), providing an additional layer against distributed PIN probing.
+- **Migration plan for production:**
+  - Move off legacy impersonation grant to standard token exchange (Keycloak 24+) with a narrowly-scoped audience.
+  - Use a dedicated low-privilege exchange client (separate from the main backend client).
+  - Store `KEYCLOAK_CLIENT_SECRET` in a real secret manager (Hashicorp Vault / cloud KMS) with automated rotation.
+  - Rotate the client secret periodically via Keycloak Admin Console.
+  - Replace self-signed TLS certificate with a CA-signed certificate.
 
 ### Hardcoded Realm Secrets
 
@@ -73,7 +80,7 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
-| `GET /products/search` | Full-text search via OpenSearch index | `LIKE '%q%'` on `name`/`description` in PostgreSQL | MVP-acceptable; OpenSearch is used for access logs only; full OpenSearch search integration is beyond the current demo scope |
+| `GET /products/search` | Full-text search via OpenSearch index | `LIKE '%q%'` on `name`/`description` in PostgreSQL with `pg_trgm` GIN index (migration V11) | MVP-acceptable; `pg_trgm` GIN index accelerates leading-wildcard `LIKE` queries; OpenSearch is used for access logs only; full OpenSearch search integration is beyond the current demo scope |
 
 ## Enums
 
@@ -87,18 +94,22 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 - **Webhook deduplication** is now backed by the `processed_webhooks` PostgreSQL table (migration V8). Replay protection survives container restarts and works across multiple replicas. TTL cleanup removes entries older than the timestamp window.
 - **Local-mode token store** (`TokenService` in `Auth.kt`) remains in-memory, single-node only. For production scaling, use Keycloak (not local-mode) for token management.
-- **For production scaling**: add a distributed cache (Redis) or rely fully on Keycloak for token management; the webhook de-dup is already DB-backed.
+- **Rate-limiter** now supports:
+  - `X-Forwarded-For` header when behind trusted proxies (configure `TRUSTED_PROXIES` env).
+  - Redis-backed counters for multi-replica correctness (configure `REDIS_URL` env).
+  - In-memory fallback for local development and tests.
+- **For production scaling**: add a distributed cache (Redis) or rely fully on Keycloak for token management; the webhook de-dup and rate-limiter are already DB/Redis-backed.
 
 ### Indefinite Stock Reservation
 
-- **Fixed**: A scheduled background task (daemon timer in `Application.kt`) cancels `CREATED` orders older than `ORDER_EXPIRY_MINUTES` (default 15) and returns their stock. The cancel path (`cancelExpiredOrders` in `ShopStore.kt`) reuses the existing stock-return logic. Cancelled payments are transitioned to `CANCELLED`.
+- **Fixed**: A scheduled background task (daemon timer in `Application.kt`) cancels `CREATED` orders older than `ORDER_EXPIRY_MINUTES` (default 15) and returns their stock. Only orders whose payment is still `PENDING` are cancelled (orders with `AUTHORIZED` payments are skipped to avoid money/stock inconsistency). The cancel path (`cancelExpiredOrders` in `OrderService.kt`) reuses the existing stock-return logic. Cancelled payments are transitioned to `CANCELLED`.
 
 ## Infrastructure
 
 | Aspect | Expected | Actual | Reason |
 |---|---|---|---|
 | Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | `docker/backend/Dockerfile` (installDist, JDK 21 base image) | Docker images use JDK 21; bytecode target stays at JVM 17 for local dev compatibility |
-| JDK target | JDK 21 (LTS) | JVM 17 bytecode target, JDK 21 Docker image | JVM 17 bytecode runs on JDK 21 runtime; local dev uses JDK 17 |
+| JDK target | JDK 21 (LTS) | JVM 21 bytecode target, JDK 21 Docker image | Matching spec: jvmTarget and toolchain bumped to 21 |
 
 ## Backend Stack
 
@@ -108,7 +119,7 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 | DI (Koin) | Koin on backend | Manual `ShopStore` injection into routes | Simplifies wiring for demo scope; Koin can be added after modularization |
 | OpenAPI / Swagger | Gradle plugin generation | Static OpenAPI spec + Swagger UI at `/swagger` and `/openapi.json` | Swagger UI serves the spec; full code generation can be added later |
 | Monitoring | Micrometer metrics | `/health` endpoint only | Health endpoint covers basic availability; full metrics require Prometheus/Grafana stack |
-| Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
+| Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) + `AdminAuditLog` (admin action journal) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
 | Testcontainers | PostgreSQL + Flyway integration tests | H2 in-memory (primary) + Testcontainers PostgreSQL (smoke, requires Docker) | H2 covers fast unit tests with FK constraints via Exposed `reference()`; PostgresIntegrationTest covers the critical checkout flow on real PostgreSQL with Flyway migrations; Docker must be available to run Postgres tests |
 
 ## Keycloak Realm Configuration
@@ -159,4 +170,4 @@ PIN authentication uses Keycloak's token exchange with `requested_subject` (lega
 
 - README cannot be modified per project constraints; this document serves as the official deviations log.
 - `README1.md` (stale duplicate of the spec) has been removed. The root `README.md` is the sole authoritative specification.
-- `.DS_Store` is gitignored and cleaned from the repository.
+- `.DS_Store` is gitignored (see `.gitignore`); any local macOS artifact is not tracked by git.

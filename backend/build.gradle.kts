@@ -15,13 +15,13 @@ application {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
+        jvmTarget.set(JvmTarget.JVM_21)
     }
 }
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(17))
+        languageVersion.set(JavaLanguageVersion.of(21))
     }
 }
 
@@ -48,6 +48,7 @@ dependencies {
     implementation(libs.postgresql)
     implementation(libs.password4j)
     implementation(libs.jwks.rsa)
+    implementation(libs.jedis)
     implementation(libs.logback.classic)
     // H2 для fallback при локальном запуске без PostgreSQL
     implementation("com.h2database:h2:2.3.232")

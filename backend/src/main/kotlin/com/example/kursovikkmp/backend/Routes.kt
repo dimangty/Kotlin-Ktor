@@ -151,7 +151,7 @@ internal fun Route.categoryRoutes(store: ShopStore) {
     }
 }
 
-internal fun Route.productRoutes(store: ShopStore) {
+internal fun Route.productRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
     route("/products") {
         get("/search") {
             call.respond(
@@ -182,9 +182,12 @@ internal fun Route.productRoutes(store: ShopStore) {
             call.respond(store.getProduct(call.requiredPath("id")))
         }
         patch("/{id}/stock") {
-            call.requireAdmin(store)
+            val admin = call.requireAdmin(store)
+            val productId = call.requiredPath("id")
             val request = call.receive<StockPatchRequest>()
-            call.respond(store.patchStock(call.requiredPath("id"), request.delta))
+            val result = store.patchStock(productId, request.delta)
+            adminAuditLog.write("PATCH_STOCK", admin.id, "product", productId, "{\"delta\":${request.delta}}", call.traceId())
+            call.respond(result)
         }
         get("/{id}/reviews") {
             call.respond(
@@ -228,7 +231,7 @@ internal fun Route.cartRoutes(store: ShopStore) {
     }
 }
 
-internal fun Route.orderRoutes(store: ShopStore) {
+internal fun Route.orderRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
     route("/orders") {
         post {
             val user = call.requireUser(store)
@@ -250,9 +253,12 @@ internal fun Route.orderRoutes(store: ShopStore) {
             call.respond(store.getOrder(user.id, call.requiredPath("id")))
         }
         post("/{id}/status") {
-            call.requireAdmin(store)
+            val admin = call.requireAdmin(store)
+            val orderId = call.requiredPath("id")
             val request = call.receive<OrderStatusTransitionRequest>()
-            call.respond(store.transitionOrderStatus(call.requiredPath("id"), request.status))
+            val result = store.transitionOrderStatus(orderId, request.status)
+            adminAuditLog.write("TRANSITION_ORDER_STATUS", admin.id, "order", orderId, "{\"status\":\"${request.status.name}\"}", call.traceId())
+            call.respond(result)
         }
         post("/{id}/cancel") {
             val user = call.requireUser(store)
@@ -283,7 +289,7 @@ internal fun Route.addressRoutes(store: ShopStore) {
     }
 }
 
-internal fun Route.paymentRoutes(store: ShopStore) {
+internal fun Route.paymentRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
     route("/payments") {
         get("/{id}") {
             val user = call.requireUser(store)
@@ -303,8 +309,11 @@ internal fun Route.paymentRoutes(store: ShopStore) {
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
         post("/{id}/refund") {
-            call.requireAdmin(store)
-            call.respond(store.refundPayment(call.requiredPath("id")))
+            val admin = call.requireAdmin(store)
+            val paymentId = call.requiredPath("id")
+            val result = store.refundPayment(paymentId)
+            adminAuditLog.write("REFUND_PAYMENT", admin.id, "payment", paymentId, null, call.traceId())
+            call.respond(result)
         }
     }
 }
@@ -319,6 +328,9 @@ internal fun Route.reviewRoutes(store: ShopStore) {
 
 private fun ApplicationCall.requiredPath(name: String): String =
     parameters[name] ?: throw ApiException(HttpStatusCode.BadRequest, "PATH_PARAMETER_REQUIRED", "$name is required")
+
+private fun ApplicationCall.traceId(): String =
+    attributes.getOrNull(TraceIdKey) ?: uuid()
 
 private fun ApplicationCall.queryInt(name: String, default: Int): Int =
     request.queryParameters[name]?.toIntOrNull() ?: default

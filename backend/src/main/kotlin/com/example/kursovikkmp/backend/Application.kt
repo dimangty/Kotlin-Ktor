@@ -48,15 +48,19 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 import javax.imageio.ImageIO
+import redis.clients.jedis.JedisPool
+import redis.clients.jedis.JedisPoolConfig
+import redis.clients.jedis.Protocol
 
 fun main() {
+    System.setProperty("java.awt.headless", "true")
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
     embeddedServer(Netty, port = port, host = "0.0.0.0") {
         module()
     }.start(wait = true)
 }
 
-private val TraceIdKey = AttributeKey<String>("TraceId")
+internal val TraceIdKey = AttributeKey<String>("TraceId")
 
 fun Application.module() {
     val appJson = Json {
@@ -67,6 +71,7 @@ fun Application.module() {
     DatabaseFactory.init()
     val store = ShopStore()
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
+    val adminAuditLog = AdminAuditLog(System.getenv("ADMIN_AUDIT_LOG_PATH"))
 
     val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val orderExpiryMinutes = System.getenv("ORDER_EXPIRY_MINUTES")?.toIntOrNull() ?: 15
@@ -114,7 +119,9 @@ fun Application.module() {
     if (!isTest) {
         intercept(ApplicationCallPipeline.Call) {
             val path = call.request.uri.removePrefix("/api/v1")
-            if (path.startsWith("/auth/register") || path.startsWith("/auth/login") || path.startsWith("/auth/refresh")) {
+            if (path.startsWith("/auth/register") || path.startsWith("/auth/login") ||
+                path.startsWith("/auth/refresh") || path.startsWith("/auth/pin") ||
+                path.startsWith("/users/me/change-password")) {
                 if (!authRateLimiter.allow(call)) {
                     throw ApiException(HttpStatusCode(429, "Too Many Requests"), "RATE_LIMIT_EXCEEDED", "Too many requests, please try later")
                 }
@@ -177,6 +184,20 @@ fun Application.module() {
                 call.respond(HttpStatusCode.NotFound)
                 return@get
             }
+            if (requestPath.startsWith("users/")) {
+                val token = call.request.headers[HttpHeaders.Authorization]
+                    ?.removePrefix("Bearer")?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: run {
+                        call.respond(HttpStatusCode.Unauthorized)
+                        return@get
+                    }
+                runCatching { store.userByAccessToken(token) }.getOrNull()
+                    ?: run {
+                        call.respond(HttpStatusCode.Unauthorized)
+                        return@get
+                    }
+            }
             call.respondFile(file.toFile())
         }
         get("/swagger") {
@@ -200,11 +221,11 @@ fun Application.module() {
             authRoutes(store)
             userRoutes(store)
             categoryRoutes(store)
-            productRoutes(store)
+            productRoutes(store, adminAuditLog)
             cartRoutes(store)
-            orderRoutes(store)
+            orderRoutes(store, adminAuditLog)
             addressRoutes(store)
-            paymentRoutes(store)
+            paymentRoutes(store, adminAuditLog)
             reviewRoutes(store)
         }
     }
@@ -217,22 +238,59 @@ private class AuthRateLimiter {
     private val loginLimit = 5
     private val registerLimit = 3
     private val refreshLimit = 10
+    private val pinLoginLimit = 10
+    private val pinLimit = 10
+    private val changePasswordLimit = 5
     private val windowSeconds = 60L
 
+    private val trustedProxies: Set<String> = System.getenv("TRUSTED_PROXIES")
+        ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+
+    private val redisPool: JedisPool? = runCatching {
+        val url = System.getenv("REDIS_URL")?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val uri = java.net.URI.create(url)
+        val cfg = JedisPoolConfig().apply { maxTotal = 16; maxIdle = 8; minIdle = 2 }
+        if (uri.host != null) {
+            JedisPool(cfg, uri.host, uri.port.coerceAtLeast(1), Protocol.DEFAULT_TIMEOUT, uri.userInfo?.takeIf { it.contains(":") }?.substringAfter(":"))
+        } else null
+    }.getOrNull()
+
+    private fun clientIp(call: ApplicationCall): String {
+        val remote = call.request.local.remoteAddress
+        if (trustedProxies.isNotEmpty() && remote in trustedProxies) {
+            val forwarded = call.request.headers["X-Forwarded-For"]
+                ?.split(",")?.map { it.trim() }?.firstOrNull { it.isNotBlank() }
+            if (forwarded != null && forwarded.matches(Regex("""^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$"""))) {
+                return forwarded
+            }
+        }
+        return remote
+    }
+
     fun allow(call: ApplicationCall): Boolean {
-        val ip = call.request.local.remoteAddress
+        val ip = clientIp(call)
         val path = call.request.uri.removePrefix("/api/v1")
         val key = when {
             path.startsWith("/auth/register") -> "reg:$ip"
             path.startsWith("/auth/login") -> "login:$ip"
             path.startsWith("/auth/refresh") -> "refresh:$ip"
+            path.startsWith("/auth/pin/login") -> "pinlogin:$ip"
+            path.startsWith("/auth/pin") -> "pin:$ip"
+            path.startsWith("/users/me/change-password") -> "changepw:$ip"
             else -> return true
         }
         val limit = when {
             path.startsWith("/auth/register") -> registerLimit
             path.startsWith("/auth/login") -> loginLimit
             path.startsWith("/auth/refresh") -> refreshLimit
+            path.startsWith("/auth/pin/login") -> pinLoginLimit
+            path.startsWith("/auth/pin") -> pinLimit
+            path.startsWith("/users/me/change-password") -> changePasswordLimit
             else -> return true
+        }
+        val redis = redisPool
+        if (redis != null) {
+            return redisAllow(redis, key, limit)
         }
         val now = System.currentTimeMillis()
         val window = buckets.compute(key) { _, existing ->
@@ -243,6 +301,73 @@ private class AuthRateLimiter {
             }
         }
         return window!!.hits <= limit
+    }
+
+    private fun redisAllow(pool: JedisPool, key: String, limit: Int): Boolean {
+        return runCatching {
+            pool.resource.use { jedis ->
+                val script = """
+                    local count = redis.call('INCR', KEYS[1])
+                    if count == 1 then
+                        redis.call('EXPIRE', KEYS[1], ARGV[1])
+                    end
+                    return count <= tonumber(ARGV[2])
+                """.trimIndent()
+                (jedis.eval(script, 1, "rl:$key", windowSeconds.toString(), limit.toString()) as Long) == 1L
+            }
+        }.getOrElse { true }
+    }
+}
+
+internal class AdminAuditLog(path: String?) {
+    private val path: Path? = path?.let(Path::of)
+    private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
+    private val writerThread: Thread?
+
+    init {
+        writerThread = if (path != null) {
+            Thread({
+                while (true) {
+                    val entries = mutableListOf<String>()
+                    val head = logQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (head != null) entries.add(head) else continue
+                    logQueue.drainTo(entries, 99)
+                    flushEntries(entries)
+                }
+            }, "AdminAuditLog-writer").apply { isDaemon = true; start() }
+        } else {
+            null
+        }
+    }
+
+    fun write(action: String, userId: String, resourceType: String, resourceId: String, details: String? = null, traceId: String) {
+        if (path == null || writerThread == null) return
+        val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+        val detailsField = details?.let { "\"details\":${json(it)}," } ?: ""
+        val entry = """{"time":"${json(timestamp)}","action":"${json(action)}","userId":"${json(userId)}","resourceType":"${json(resourceType)}","resourceId":"${json(resourceId)}",$detailsField"traceId":"${json(traceId)}"}""" + "\n"
+        if (!logQueue.offer(entry)) {
+            System.err.println("AdminAuditLog queue full, dropping entry")
+        }
+    }
+
+    private fun flushEntries(entries: List<String>) {
+        val target = path ?: return
+        runCatching {
+            target.parent?.let { parent ->
+                if (!Files.exists(parent)) {
+                    Files.createDirectories(parent)
+                }
+            }
+            Files.writeString(
+                target,
+                entries.joinToString(""),
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.APPEND,
+            )
+        }.onFailure { error ->
+            System.err.println("Failed to write admin audit log to $target: ${error.message}")
+        }
     }
 }
 
