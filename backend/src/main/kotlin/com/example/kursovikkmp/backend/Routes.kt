@@ -105,7 +105,7 @@ internal fun Route.userRoutes(store: ShopStore) {
             val user = call.requireUser(store)
             val avatarUrl = if (call.request.headers[HttpHeaders.ContentType]?.contains("multipart/form-data") == true) {
                 val contentLength = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-                if (contentLength != null && contentLength > 5 * 1024 * 1024) {
+                if (contentLength != null && contentLength > AppConstants.AVATAR_MAX_BYTES) {
                     throw ApiException(HttpStatusCode.PayloadTooLarge, "FILE_TOO_LARGE", "File exceeds 5 MB limit")
                 }
                 var fileBytes: ByteArray? = null
@@ -116,7 +116,7 @@ internal fun Route.userRoutes(store: ShopStore) {
                             if (contentTypeReceived != null && !contentTypeReceived.startsWith("image/")) {
                                 throw ApiException(HttpStatusCode.UnsupportedMediaType, "INVALID_FILE_TYPE", "Only image files are allowed")
                             }
-                            fileBytes = readStreamWithLimit(part.streamProvider(), 5 * 1024 * 1024)
+                            fileBytes = readStreamWithLimit(part.streamProvider(), AppConstants.AVATAR_MAX_BYTES)
                         } finally {
                             part.dispose()
                         }
@@ -304,11 +304,11 @@ internal fun Route.addressRoutes(store: ShopStore) {
     }
 }
 
-internal fun Route.paymentPublicRoutes(store: ShopStore) {
+internal fun Route.paymentPublicRoutes(store: ShopStore, appConfig: AppConfig? = null) {
     route("/payments") {
         post("/webhook") {
             val body = call.receiveText()
-            val webhookId = validateWebhookSignature(call, body)
+            val webhookId = validateWebhookSignature(call, body, appConfig)
             val processed = store.paymentWebhookAtomic(webhookJson.decodeFromString(body), webhookId)
             if (!processed) {
                 throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
@@ -382,13 +382,13 @@ private suspend fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
 
 private val webhookJson = Json { ignoreUnknownKeys = true }
 
-private fun webhookSecret(): String? = System.getenv("PAYMENT_WEBHOOK_SECRET")?.takeIf { it.isNotBlank() }
-    ?: System.getProperty("PAYMENT_WEBHOOK_SECRET")?.takeIf { it.isNotBlank() }
+private fun webhookSecret(appConfig: AppConfig? = null): String? =
+    appConfig?.webhookSecret ?: AppConfig.fromEnvironment().webhookSecret
 
-private val webhookMaxAgeSeconds = 300L
+private val webhookMaxAgeSeconds = AppConstants.WEBHOOK_MAX_AGE_SECONDS
 
-private suspend fun validateWebhookSignature(call: ApplicationCall, body: String): String {
-    val secret = webhookSecret()
+private suspend fun validateWebhookSignature(call: ApplicationCall, body: String, appConfig: AppConfig? = null): String {
+    val secret = webhookSecret(appConfig)
         ?: throw ApiException(
             HttpStatusCode.InternalServerError,
             "WEBHOOK_NOT_CONFIGURED",

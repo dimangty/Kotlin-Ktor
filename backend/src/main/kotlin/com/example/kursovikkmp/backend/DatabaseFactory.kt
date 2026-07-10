@@ -14,7 +14,7 @@ import org.jetbrains.exposed.sql.transactions.transaction
 // и возврат Database для Exposed-транзакций.
 internal object DatabaseFactory {
 
-    fun init(): Database {
+    fun init(config: AppConfig = AppConfig.fromEnvironment()): Database {
         val jdbcUrl = System.getenv("DATABASE_URL")
             ?: System.getenv("JDBC_DATABASE_URL")
             ?: System.getenv("POSTGRES_HOST")?.let { host ->
@@ -24,8 +24,8 @@ internal object DatabaseFactory {
             }
 
         if (jdbcUrl.isNullOrBlank()) {
-            val isTest = System.getProperty("shopkmp.test") == "true"
-            val isLocal = (System.getenv("APP_ENV") ?: "").trim().lowercase() == "local"
+            val isTest = config.isTest
+            val isLocal = config.appEnv == "local"
             if (!isTest && !isLocal) {
                 throw IllegalStateException(
                     "Database is not configured. Set POSTGRES_HOST/POSTGRES_PORT/POSTGRES_DB " +

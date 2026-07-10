@@ -1,0 +1,88 @@
+package com.example.kursovikkmp.backend
+
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.transactions.transaction
+
+internal class AddressService {
+    suspend fun getAddresses(userId: String): List<AddressDto> = withContext(Dispatchers.IO) {
+        transaction {
+            AddressesTable.selectAll().where { AddressesTable.userId eq uuidFrom(userId) }
+                .map { it.toAddressDto() }
+        }
+    }
+
+    suspend fun createAddress(userId: String, request: UpsertAddressRequest): AddressDto = withContext(Dispatchers.IO) {
+        validateAddress(request)
+        transaction {
+            val addressId = uuid()
+            AddressesTable.insert {
+                it[AddressesTable.id] = uuidFrom(addressId)
+                it[AddressesTable.userId] = uuidFrom(userId)
+                it[AddressesTable.city] = request.city.trim()
+                it[AddressesTable.street] = request.street.trim()
+                it[AddressesTable.house] = request.house.trim()
+                it[AddressesTable.apartment] = request.apartment.trim()
+                it[AddressesTable.comment] = request.comment?.trim()
+            }
+            val user = requireUserById(userId)
+            if (user.defaultAddressId == null) {
+                UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                    it[UsersTable.defaultAddressId] = uuidFrom(addressId)
+                }
+            }
+            AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.single().toAddressDto()
+        }
+    }
+
+    suspend fun updateAddress(userId: String, addressId: String, request: UpsertAddressRequest): AddressDto = withContext(Dispatchers.IO) {
+        validateAddress(request)
+        transaction {
+            val row = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+            if (row[AddressesTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+            }
+            AddressesTable.update({ AddressesTable.id eq uuidFrom(addressId) }) {
+                it[AddressesTable.city] = request.city.trim()
+                it[AddressesTable.street] = request.street.trim()
+                it[AddressesTable.house] = request.house.trim()
+                it[AddressesTable.apartment] = request.apartment.trim()
+                it[AddressesTable.comment] = request.comment?.trim()
+            }
+            AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.single().toAddressDto()
+        }
+    }
+
+    suspend fun deleteAddress(userId: String, addressId: String) = withContext(Dispatchers.IO) {
+        transaction {
+            val row = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
+                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+            if (row[AddressesTable.userId].toString() != userId) {
+                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+            }
+            val isInActiveOrder = OrdersTable.selectAll().where {
+                (OrdersTable.deliveryAddressId eq uuidFrom(addressId)) and
+                    (OrdersTable.status neq OrderStatus.CANCELLED.name) and
+                    (OrdersTable.status neq OrderStatus.COMPLETED.name)
+            }.any()
+            if (isInActiveOrder) {
+                throw ApiException(HttpStatusCode.Conflict, "ADDRESS_IN_USE", "Address is used by active order")
+            }
+            AddressesTable.deleteWhere { AddressesTable.id eq uuidFrom(addressId) }
+            val user = requireUserById(userId)
+            if (user.defaultAddressId == addressId) {
+                UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                    it[UsersTable.defaultAddressId] = null
+                }
+            }
+        }
+    }
+
+    private fun requireUserById(userId: String): UserRecord =
+        UsersTable.selectAll().where { UsersTable.id eq uuidFrom(userId) }.singleOrNull()?.toUserRecord()
+            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "User not found")
+}

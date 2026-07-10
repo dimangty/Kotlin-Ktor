@@ -8,12 +8,14 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
+import io.ktor.server.auth.principal
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.calllogging.CallLogging
@@ -38,6 +40,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.auth0.jwk.JwkProviderBuilder
 import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
@@ -73,41 +77,42 @@ fun Application.module() {
         encodeDefaults = true
         explicitNulls = false
     }
-    DatabaseFactory.init()
+    val appConfig = AppConfig.fromEnvironment()
+    DatabaseFactory.init(appConfig)
     val keycloak = KeycloakAuthBackend.fromEnvironment()
-    val store = ShopStore(keycloak)
+    val store = ShopStore(keycloak, appConfig)
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
     val adminAuditLog = AdminAuditLog(System.getenv("ADMIN_AUDIT_LOG_PATH"))
+
+    environment.monitor.subscribe(ApplicationStopping) {
+        accessLog.close()
+        adminAuditLog.close()
+    }
 
     val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val orderExpiryMinutes = System.getenv("ORDER_EXPIRY_MINUTES")?.toIntOrNull() ?: 15
     val orderAuthorizedExpiryMinutes = System.getenv("ORDER_AUTHORIZED_EXPIRY_MINUTES")?.toIntOrNull() ?: 120
-    val expiryIntervalMs = 60_000L
     backgroundScope.launch {
         while (isActive) {
             runCatching { store.cancelExpiredOrders(orderExpiryMinutes, orderAuthorizedExpiryMinutes) }
                 .onFailure { System.err.println("Expired order cleanup failed: ${it.message}") }
-            delay(expiryIntervalMs)
+            delay(AppConstants.ORDER_EXPIRY_INTERVAL_MS)
         }
     }
 
-    val webhookCleanupIntervalMs = 300_000L
-    val webhookTtlSeconds = 360L
     backgroundScope.launch {
         while (isActive) {
-            runCatching { store.cleanupExpiredWebhooks(webhookTtlSeconds) }
+            runCatching { store.cleanupExpiredWebhooks(AppConstants.WEBHOOK_TTL_SECONDS) }
                 .onFailure { System.err.println("Webhook cleanup failed: ${it.message}") }
-            delay(webhookCleanupIntervalMs)
+            delay(AppConstants.WEBHOOK_CLEANUP_INTERVAL_MS)
         }
     }
 
-    val idempotencyCleanupIntervalMs = 3600_000L
-    val idempotencyTtlSeconds = 86400L
     backgroundScope.launch {
         while (isActive) {
-            runCatching { store.cleanupExpiredIdempotencyKeys(idempotencyTtlSeconds) }
+            runCatching { store.cleanupExpiredIdempotencyKeys(AppConstants.IDEMPOTENCY_TTL_SECONDS) }
                 .onFailure { System.err.println("Idempotency key cleanup failed: ${it.message}") }
-            delay(idempotencyCleanupIntervalMs)
+            delay(AppConstants.IDEMPOTENCY_CLEANUP_INTERVAL_MS)
         }
     }
 
@@ -161,8 +166,7 @@ fun Application.module() {
         }
     }
     val authRateLimiter = AuthRateLimiter()
-    val isTest = System.getProperty("shopkmp.test") == "true"
-    if (!isTest) {
+    if (!appConfig.isTest) {
         intercept(ApplicationCallPipeline.Call) {
             val path = call.request.uri.removePrefix("/api/v1")
             if (path.startsWith("/auth/register") || path.startsWith("/auth/login") ||
@@ -224,13 +228,56 @@ fun Application.module() {
         }
         get("/uploads/{path...}") {
             val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
+            if (requestPath.startsWith("users/")) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
             val uploadsRoot = Path.of(System.getenv("UPLOADS_DIR") ?: "uploads").toAbsolutePath().normalize()
             val file = uploadsRoot.resolve(requestPath).toAbsolutePath().normalize()
             if (!file.startsWith(uploadsRoot) || !Files.exists(file) || !Files.isRegularFile(file)) {
                 call.respond(HttpStatusCode.NotFound)
                 return@get
             }
-            if (requestPath.startsWith("users/")) {
+            call.respondFile(file.toFile())
+        }
+        if (keycloak != null) {
+            authenticate("keycloak-jwt") {
+                get("/uploads/users/{path...}") {
+                    val principal = call.principal<JWTPrincipal>()
+                        ?: run {
+                            call.respond(HttpStatusCode.Unauthorized)
+                            return@get
+                        }
+                    val userId = principal.payload.subject
+                        ?: run {
+                            call.respond(HttpStatusCode.Unauthorized)
+                            return@get
+                        }
+                    val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
+                    val pathUserId = requestPath.substringBefore('/')
+                    val isAdmin = runCatching {
+                        val realmAccess = principal.payload.getClaim("realm_access")
+                        val roles = if (realmAccess != null) {
+                            @Suppress("UNCHECKED_CAST")
+                            (realmAccess as? Map<String, Any>)?.get("roles") as? List<String>
+                        } else null
+                        roles?.contains("admin") == true
+                    }.getOrDefault(false)
+                    if (pathUserId != userId && !isAdmin) {
+                        call.respond(HttpStatusCode.Forbidden)
+                        return@get
+                    }
+                    val uploadsRoot = Path.of(System.getenv("UPLOADS_DIR") ?: "uploads").toAbsolutePath().normalize()
+                    val file = uploadsRoot.resolve("users/$requestPath").toAbsolutePath().normalize()
+                    if (!file.startsWith(uploadsRoot) || !Files.exists(file) || !Files.isRegularFile(file)) {
+                        call.respond(HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    call.respondFile(file.toFile())
+                }
+            }
+        } else {
+            get("/uploads/users/{path...}") {
                 val token = call.request.headers[HttpHeaders.Authorization]
                     ?.removePrefix("Bearer")?.trim()
                     ?.takeIf { it.isNotBlank() }
@@ -243,13 +290,20 @@ fun Application.module() {
                         call.respond(HttpStatusCode.Unauthorized)
                         return@get
                     }
-                val pathUserId = requestPath.removePrefix("users/").substringBefore('/')
+                val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
+                val pathUserId = requestPath.substringBefore('/')
                 if (pathUserId != user.id && !user.isAdmin) {
                     call.respond(HttpStatusCode.Forbidden)
                     return@get
                 }
+                val uploadsRoot = Path.of(System.getenv("UPLOADS_DIR") ?: "uploads").toAbsolutePath().normalize()
+                val file = uploadsRoot.resolve("users/$requestPath").toAbsolutePath().normalize()
+                if (!file.startsWith(uploadsRoot) || !Files.exists(file) || !Files.isRegularFile(file)) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@get
+                }
+                call.respondFile(file.toFile())
             }
-            call.respondFile(file.toFile())
         }
         get("/swagger") {
             call.respondText(swaggerUiHtml, io.ktor.http.ContentType.Text.Html)
@@ -293,7 +347,7 @@ fun Application.module() {
             }
             categoryRoutes(store)
             productPublicRoutes(store)
-            paymentPublicRoutes(store)
+            paymentPublicRoutes(store, appConfig)
         }
     }
 }
@@ -302,13 +356,13 @@ private class AuthRateLimiter {
     private data class Window(val hits: Int, val resetAt: Long)
 
     private val buckets = ConcurrentHashMap<String, Window>()
-    private val loginLimit = 5
-    private val registerLimit = 3
-    private val refreshLimit = 10
-    private val pinLoginLimit = 10
-    private val pinLimit = 10
-    private val changePasswordLimit = 5
-    private val windowSeconds = 60L
+    private val loginLimit = AppConstants.LOGIN_LIMIT
+    private val registerLimit = AppConstants.REGISTER_LIMIT
+    private val refreshLimit = AppConstants.REFRESH_LIMIT
+    private val pinLoginLimit = AppConstants.PIN_LOGIN_LIMIT
+    private val pinLimit = AppConstants.PIN_LIMIT
+    private val changePasswordLimit = AppConstants.CHANGE_PASSWORD_LIMIT
+    private val windowSeconds = AppConstants.RATE_WINDOW_SECONDS
 
     private val trustedProxies: Set<String> = System.getenv("TRUSTED_PROXIES")
         ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
@@ -390,28 +444,44 @@ internal class AdminAuditLog(path: String?) {
     private val path: Path? = path?.let(Path::of)
     private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
     private val writerThread: Thread?
+    @Volatile private var running = true
 
     init {
         writerThread = if (path != null) {
             Thread({
-                while (true) {
+                while (running) {
                     val entries = mutableListOf<String>()
                     val head = logQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (head != null) entries.add(head) else continue
                     logQueue.drainTo(entries, 99)
                     flushEntries(entries)
                 }
+                val remaining = mutableListOf<String>()
+                logQueue.drainTo(remaining)
+                if (remaining.isNotEmpty()) flushEntries(remaining)
             }, "AdminAuditLog-writer").apply { isDaemon = true; start() }
         } else {
             null
         }
     }
 
+    fun close() {
+        running = false
+        try { writerThread?.join(5000) } catch (_: InterruptedException) { }
+    }
+
     fun write(action: String, userId: String, resourceType: String, resourceId: String, details: String? = null, traceId: String) {
         if (path == null || writerThread == null) return
         val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
-        val detailsField = details?.let { "\"details\":${json(it)}," } ?: ""
-        val entry = """{"time":"${json(timestamp)}","action":"${json(action)}","userId":"${json(userId)}","resourceType":"${json(resourceType)}","resourceId":"${json(resourceId)}",$detailsField"traceId":"${json(traceId)}"}""" + "\n"
+        val entry = buildJsonObject {
+            put("time", timestamp)
+            put("action", action)
+            put("userId", userId)
+            put("resourceType", resourceType)
+            put("resourceId", resourceId)
+            if (details != null) put("details", details)
+            put("traceId", traceId)
+        }.toString() + "\n"
         if (!logQueue.offer(entry)) {
             System.err.println("AdminAuditLog queue full, dropping entry")
         }
@@ -442,28 +512,44 @@ private class AccessLog(path: String?) {
     private val path: Path? = path?.let(Path::of)
     private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
     private val writerThread: Thread?
+    @Volatile private var running = true
 
     init {
         writerThread = if (path != null) {
             Thread({
-                while (true) {
+                while (running) {
                     val entries = mutableListOf<String>()
                     val head = logQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
                     if (head != null) entries.add(head) else continue
                     logQueue.drainTo(entries, 99)
                     flushEntries(entries)
                 }
+                val remaining = mutableListOf<String>()
+                logQueue.drainTo(remaining)
+                if (remaining.isNotEmpty()) flushEntries(remaining)
             }, "AccessLog-writer").apply { isDaemon = true; start() }
         } else {
             null
         }
     }
 
+    fun close() {
+        running = false
+        try { writerThread?.join(5000) } catch (_: InterruptedException) { }
+    }
+
     fun write(method: String, uri: String, status: Int, durationMs: Long, userAgent: String?, traceId: String? = null) {
         if (path == null || writerThread == null) return
         val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
-        val traceField = if (traceId != null) ""","traceId":"${json(traceId)}"""" else ""
-        val entry = """{"time":"$timestamp","method":"${json(method)}","uri":"${json(uri)}","status":$status,"durationMs":$durationMs,"userAgent":"${json(userAgent.orEmpty())}"$traceField}""" + "\n"
+        val entry = buildJsonObject {
+            put("time", timestamp)
+            put("method", method)
+            put("uri", uri)
+            put("status", status)
+            put("durationMs", durationMs)
+            put("userAgent", userAgent.orEmpty())
+            if (traceId != null) put("traceId", traceId)
+        }.toString() + "\n"
         if (!logQueue.offer(entry)) {
             System.err.println("AccessLog queue full, dropping entry")
         }
@@ -513,9 +599,6 @@ internal fun uuid(): String = UUID.randomUUID().toString()
 internal fun now(): String = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
 
 internal fun nowInstant(): Instant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
-
-internal fun json(value: String): String =
-    value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
 
 private object MockImages {
     private val fallbackPng = byteArrayOf(
@@ -763,27 +846,6 @@ private val openApiSpecJson = """
           "parentId": { "type": "string", "nullable": true },
           "iconUrl": { "type": "string" },
           "sortOrder": { "type": "integer" }
-        }
-      },
-      "CartDto": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string" },
-          "userId": { "type": "string" },
-          "items": { "type": "array", "items": { "${'\$'}ref": "#/components/schemas/CartItemDto" } },
-          "totalAmount": { "type": "string" },
-          "updatedAt": { "type": "string" }
-        }
-      },
-      "CartItemDto": {
-        "type": "object",
-        "properties": {
-          "productId": { "type": "string" },
-          "productName": { "type": "string" },
-          "quantity": { "type": "integer" },
-          "priceSnapshot": { "type": "string" },
-          "imageUrl": { "type": "string", "nullable": true },
-          "isAvailable": { "type": "boolean" }
         }
       },
       "CreateOrderRequest": {

@@ -79,13 +79,13 @@ Implications:
 
 ### JWT Verification Strategy
 
-JWT verification for protected API routes (`/api/v1`) uses `ktor-server-auth-jwt` with `JwkProviderBuilder` (Keycloak mode). The `authenticate("keycloak-jwt")` block validates token signature, issuer, audience, and expiration before reaching route handlers. Local-mode `TokenService` retains manual HS256 verification for tests and local development. The manual RS256/JWKS verification in `KeycloakAuthBackend` remains only as a fallback for non-API endpoints (e.g., `/uploads/*` avatar serving).
+JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` with `JwkProviderBuilder` (Keycloak mode). The `authenticate("keycloak-jwt")` block validates token signature, issuer, audience, and expiration before reaching route handlers. The `/uploads/users/**` avatar-serving route is now protected by the same `authenticate("keycloak-jwt")` block, eliminating the previous manual RS256/JWKS verification path. Local-mode `TokenService` retains manual HS256 verification for tests and local development.
 
 ## Search
 
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
-| `GET /products/search` | Full-text search via OpenSearch index | `LIKE '%q%'` on `name`/`description` in PostgreSQL with `pg_trgm` GIN index (migration V11) | MVP-acceptable; `pg_trgm` GIN index accelerates leading-wildcard `LIKE` queries; OpenSearch is used for access logs only; full OpenSearch search integration is beyond the current demo scope |
+| `GET /products/search` | Full-text search via OpenSearch index | PostgreSQL `websearch_to_tsquery('russian', ?)` with `ts_rank` relevance ordering and `pg_trgm` GIN index fallback (migration V11–V12) | MVP-acceptable; `ts_rank` order is preserved in search results; `pg_trgm` GIN index accelerates leading-wildcard `LIKE` queries as fallback for H2; full OpenSearch search integration is beyond the current demo scope |
 
 ## Enums
 
@@ -144,7 +144,7 @@ JWT verification for protected API routes (`/api/v1`) uses `ktor-server-auth-jwt
 
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
-| `GET /products/popular` | Sorted by actual sales in last 30 days | Sorted by total sales from completed/paid orders in the last 30 days, with fallback to seed `sold_last_30_days` for products with no orders | Now includes `orders.created_at >= now() - interval '30 days'` filter; uses SQL aggregation with a Kotlin-computed cutoff date for H2/PostgreSQL portability |
+| `GET /products/popular` | Sorted by actual sales in last 30 days | Sorted by total sales from completed/paid orders in the last 30 days, with fallback to seed `sold_last_30_days` for products with no orders | Uses SQL aggregation with a bound timestamp parameter for the 30-day cutoff, ensuring H2/PostgreSQL portability |
 | `POST /orders/{id}/status` | Not in contract | Admin-only endpoint for fulfillment simulation | Allows moving orders through `PAID → ASSEMBLING → DELIVERING → COMPLETED`, unblocking the review flow; see Order Lifecycle below |
 
 ### Order Lifecycle
@@ -173,7 +173,7 @@ JWT verification for protected API routes (`/api/v1`) uses `ktor-server-auth-jwt
 
 | Aspect | Contract | Implementation | Reason |
 |---|---|---|---|
-| Email verification | Email should be verified | `emailVerified: false` on Keycloak user creation | Users must verify email separately; demo-ready but correct for security |
+| Email verification | Email should be verified | `emailVerified: false` on Keycloak user creation | Users must verify email separately. Admin privilege is derived from Keycloak realm/client roles only; `ADMIN_EMAILS` acts as a one-time bootstrap (first admin-email registrant gets admin only if no admin exists in DB), not an ongoing privilege source. |
 | Full name | Given + family name | Split into `firstName` / `lastName` | `fullName` is split by last word into surname, rest into given name |
 
 ## Naming
@@ -208,13 +208,14 @@ The following items are deferred improvements documented for spec reviewer aware
 - **Micrometer metrics**: Only `/health` endpoint is implemented. Full metrics require Prometheus/Grafana stack.
 - **Logstash-logback-encoder**: Custom `AccessLog` (JSON lines) and `AdminAuditLog` serve the same purpose. The logstash-logback-encoder can be added without changing the log format.
 - **Koin DI on backend**: Manual DI is sufficient for the demo scope. Koin adoption is a future improvement once further domain modularization is complete.
-- **SQL parameterization**: All hand-built SQL strings (`searchProducts`, `popularProducts`) now use Exposed bound parameters (`exec(sql, args)`) instead of string interpolation. Injection surface eliminated.
+- **SQL parameterization**: All hand-built SQL strings (`searchProducts`, `popularProducts`) use Exposed bound parameters (`exec(sql, args)`) including the timestamp parameter in `popularProducts`. Injection surface eliminated.
 - **Registration ID reconciliation**: `register` now reads the real Keycloak user ID from the `Location` header after creation, using it for the local profile insert. The client-supplied ID is not trusted.
 - **PostgreSQL test coverage**: `PostgresIntegrationTest` covers the critical checkout flow. Expanding to auth/search/orders/payments/reviews flows on real PostgreSQL + Flyway in CI remains a future improvement (see Testcontainers row in Backend Stack).
 - **Android release build**: Uses HTTPS (`https://api.shopkmp.example.com`) with `<debug-overrides>` in `network_security_config.xml` to permit cleartext HTTP only for debug builds targeting `10.0.2.2`/`localhost`/`127.0.0.1`. The URL placeholder must be updated before release.
+- **MockImages**: Runtime product image generation via `java.awt` is demo-only. For production, pre-generate static placeholder assets and serve them via `respondFile` instead of the on-demand `MockImages.productPng` renderer. The Dockerfile installs `fontconfig`/`ttf-dejavu` for AWT support; this dependency can be removed when switching to static assets.
 
 ## Notes
 
 - README cannot be modified per project constraints; this document serves as the official deviations log.
 - `README1.md` (stale duplicate of the spec) has been removed. The root `README.md` is the sole authoritative specification. Added `README1.md` to `.gitignore` for defense-in-depth.
-- `.DS_Store` is gitignored (see `.gitignore`); any local macOS artifact is not tracked by git.
+- `.DS_Store` is gitignored (see `.gitignore`); any local macOS artifact is not tracked by git. This file has been removed from the working tree to keep the repository clean.

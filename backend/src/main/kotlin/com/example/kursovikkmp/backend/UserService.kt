@@ -1,0 +1,308 @@
+package com.example.kursovikkmp.backend
+
+import io.ktor.http.HttpStatusCode
+import java.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.transactions.transaction
+
+internal class UserService(
+    private val keycloak: KeycloakAuthBackend?,
+    private val config: AppConfig,
+    private val sessions: TokenService,
+) {
+    private val localAuthEnabled = config.authBackend == "local"
+
+    suspend fun userByAccessToken(accessToken: String): UserRecord = withContext(Dispatchers.IO) {
+        keycloak?.principal(accessToken)?.let { principal ->
+            transaction {
+                val existing = UsersTable.selectAll().where { UsersTable.id eq uuidFrom(principal.userId) }.singleOrNull()
+                if (existing != null) {
+                    val isAdminFromToken = principal.roles.contains("admin") || existing[UsersTable.isAdmin]
+                    if (existing[UsersTable.isAdmin] != isAdminFromToken) {
+                        UsersTable.update({ UsersTable.id eq uuidFrom(principal.userId) }) {
+                            it[UsersTable.isAdmin] = isAdminFromToken
+                        }
+                    }
+                    existing.toUserRecord()
+                } else {
+                    val email = principal.email?.trim()?.lowercase()
+                        ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token email is missing")
+                    val isAdmin = principal.roles.contains("admin") ||
+                        (isAdminEmail(email) && !anyAdminExistsInDb())
+                    val user = UserRecord(
+                        id = principal.userId,
+                        email = email,
+                        passwordHash = "",
+                        fullName = principal.fullName.trim(),
+                        phone = "",
+                        avatarUrl = null,
+                        defaultAddressId = null,
+                        createdAt = nowInstant(),
+                        isAdmin = isAdmin,
+                    )
+                    UsersTable.insert {
+                        it[UsersTable.id] = uuidFrom(user.id)
+                        it[UsersTable.email] = user.email
+                        it[UsersTable.passwordHash] = user.passwordHash
+                        it[UsersTable.fullName] = user.fullName
+                        it[UsersTable.phone] = user.phone
+                        it[UsersTable.avatarUrl] = user.avatarUrl
+                        it[UsersTable.defaultAddressId] = null
+                        it[UsersTable.isAdmin] = user.isAdmin
+                        it[UsersTable.createdAt] = user.createdAt
+                    }
+                    user
+                }
+            }
+        } ?: run {
+            requireConfiguredAuthBackend()
+            val userId = sessions.userId(accessToken)
+            transaction {
+                UsersTable.selectAll().where { UsersTable.id eq uuidFrom(userId) }.singleOrNull()?.toUserRecord()
+                    ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
+            }
+        }
+    }
+
+    suspend fun userById(userId: String): UserRecord = withContext(Dispatchers.IO) {
+        transaction { requireUser(userId) }
+    }
+
+    suspend fun userDto(userId: String): UserDto = withContext(Dispatchers.IO) {
+        transaction { requireUser(userId).toDto() }
+    }
+
+    suspend fun sessionResponse(userId: String, deviceId: String?): SessionResponse = withContext(Dispatchers.IO) {
+        transaction {
+            val user = requireUser(userId).toDto()
+            val pinEnabled = deviceId?.let { did ->
+                runCatching { parseUuid(did) }.getOrNull()?.let { uuid ->
+                    DevicePinsTable.selectAll().where {
+                        (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq uuid)
+                    }.singleOrNull() != null
+                } ?: false
+            } ?: false
+            val cartItemsCount = CartItemsTable.selectAll().where {
+                CartItemsTable.userId eq uuidFrom(userId)
+            }.sumOf { it[CartItemsTable.quantity] }
+            SessionResponse(user = user, device = DeviceSessionDto(pinEnabled), cartItemsCount = cartItemsCount)
+        }
+    }
+
+    suspend fun updateProfile(userId: String, request: UpdateProfileRequest): UserDto = withContext(Dispatchers.IO) {
+        if (request.email != null) {
+            throw ApiException(HttpStatusCode.BadRequest, "EMAIL_CHANGE_NOT_ALLOWED", "Email cannot be changed here")
+        }
+        validatePhone(request.phone)
+        if (request.fullName.trim().isEmpty() || request.fullName.trim().length > 255) {
+            throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Full name must be 1-255 characters")
+        }
+        transaction {
+            val current = requireUser(userId)
+            request.defaultAddressId?.let { addressId ->
+                val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
+                    ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+                if (address[AddressesTable.userId].toString() != userId) {
+                    throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+                }
+            }
+            UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                it[UsersTable.fullName] = request.fullName.trim()
+                it[UsersTable.phone] = request.phone.trim()
+                it[UsersTable.defaultAddressId] = request.defaultAddressId?.let(::uuidFrom)
+            }
+            requireUser(userId).toDto()
+        }
+    }
+
+    suspend fun updateAvatar(userId: String, avatarUrl: String): UserDto = withContext(Dispatchers.IO) {
+        validateAvatarUrl(avatarUrl, userId)
+        transaction {
+            UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                it[UsersTable.avatarUrl] = avatarUrl.trim()
+            }
+            requireUser(userId).toDto()
+        }
+    }
+
+    suspend fun changePassword(userId: String, request: ChangePasswordRequest) = withContext(Dispatchers.IO) {
+        validatePassword(request.newPassword)
+        val user = transaction { requireUser(userId) }
+        if (keycloak != null) {
+            keycloak.login(LoginRequest(user.email, request.oldPassword), user.id)
+            keycloak.changePassword(userId, request.newPassword)
+            keycloak.logoutAllSessions(userId)
+            return@withContext
+        }
+        requireConfiguredAuthBackend()
+        if (!Passwords.verify(request.oldPassword, user.passwordHash)) {
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+        }
+        transaction {
+            UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {
+                it[UsersTable.passwordHash] = Passwords.hash(request.newPassword)
+            }
+        }
+        sessions.logout(userId, null)
+    }
+
+    suspend fun createPin(userId: String, request: PinSetRequest) = withContext(Dispatchers.IO) {
+        validatePin(request.pin)
+        if (request.deviceName.length > 255) {
+            throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Device name must not exceed 255 characters")
+        }
+        val deviceId = parseUuid(request.deviceId)
+        transaction {
+            val existing = DevicePinsTable.selectAll().where {
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq deviceId)
+            }.singleOrNull()
+            if (existing != null) {
+                throw ApiException(HttpStatusCode.Conflict, "PIN_ALREADY_SET", "PIN already set")
+            }
+            DevicePinsTable.insert {
+                it[DevicePinsTable.id] = uuidFrom(uuid())
+                it[DevicePinsTable.userId] = uuidFrom(userId)
+                it[DevicePinsTable.deviceId] = deviceId
+                it[DevicePinsTable.deviceName] = request.deviceName
+                it[DevicePinsTable.pinHash] = PinHashes.hash(request.pin)
+                it[DevicePinsTable.failedAttempts] = 0
+                it[DevicePinsTable.lockCount] = 0
+                it[DevicePinsTable.lockedUntil] = null
+                it[DevicePinsTable.createdAt] = nowInstant()
+                it[DevicePinsTable.lastUsedAt] = nowInstant()
+            }
+        }
+    }
+
+    suspend fun loginByPin(request: PinLoginRequest): TokenResponse = withContext(Dispatchers.IO) {
+        val deviceId = parseUuid(request.deviceId)
+        var errorToThrow: ApiException? = null
+        var succeededUserId: String? = null
+        transaction {
+            val row = DevicePinsTable.selectAll().where { DevicePinsTable.deviceId eq deviceId }.forUpdate().firstOrNull()
+                ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "PIN is not set")
+            val rec = row.toPinRecord()
+            rec.lockedUntil?.let { lockedUntil ->
+                if (lockedUntil.isAfter(Instant.now())) {
+                    errorToThrow = ApiException(
+                        HttpStatusCode(423, "Locked"),
+                        "PIN_LOCKED",
+                        "PIN is locked",
+                        mapOf("lockedUntil" to lockedUntil.toString()),
+                    )
+                    return@transaction
+                }
+            }
+            if (!PinHashes.verify(request.pin, rec.pinHash)) {
+                val failedAttempts = rec.failedAttempts + 1
+                val attemptsLeft = AppConstants.PIN_MAX_ATTEMPTS - failedAttempts
+                if (failedAttempts >= AppConstants.PIN_MAX_ATTEMPTS) {
+                    val lockCount = rec.lockCount + 1
+                    if (lockCount >= AppConstants.PIN_MAX_LOCK_COUNT) {
+                        DevicePinsTable.deleteWhere { DevicePinsTable.id eq uuidFrom(rec.id) }
+                        errorToThrow = ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "PIN has been removed")
+                    } else {
+                        val lockedUntil = Instant.now().plusSeconds(AppConstants.PIN_LOCKOUT_SECONDS).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+                        DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(rec.id) }) {
+                            it[DevicePinsTable.failedAttempts] = 0
+                            it[DevicePinsTable.lockCount] = lockCount
+                            it[DevicePinsTable.lockedUntil] = lockedUntil
+                        }
+                        errorToThrow = ApiException(
+                            HttpStatusCode(423, "Locked"),
+                            "PIN_LOCKED",
+                            "PIN is locked",
+                            mapOf("lockedUntil" to lockedUntil.toString()),
+                        )
+                    }
+                } else {
+                    DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(rec.id) }) {
+                        it[DevicePinsTable.failedAttempts] = failedAttempts
+                    }
+                    errorToThrow = ApiException(
+                        HttpStatusCode.Unauthorized,
+                        "INVALID_PIN",
+                        "Invalid PIN",
+                        mapOf("attemptsLeft" to attemptsLeft.toString()),
+                    )
+                }
+            } else {
+                DevicePinsTable.update({ DevicePinsTable.id eq uuidFrom(rec.id) }) {
+                    it[DevicePinsTable.failedAttempts] = 0
+                    it[DevicePinsTable.lockCount] = 0
+                    it[DevicePinsTable.lockedUntil] = null
+                    it[DevicePinsTable.lastUsedAt] = nowInstant()
+                }
+                succeededUserId = rec.userId
+            }
+        }
+        errorToThrow?.let { throw it }
+        val userId = succeededUserId ?: error("unreachable")
+        keycloak?.tokenExchange(userId) ?: sessions.issue(userId).toResponse(userId)
+    }
+
+    suspend fun changePin(userId: String, request: PinChangeRequest) = withContext(Dispatchers.IO) {
+        validatePin(request.newPin)
+        val deviceId = parseUuid(request.deviceId)
+        transaction {
+            val row = DevicePinsTable.selectAll().where {
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq deviceId)
+            }.singleOrNull() ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "PIN is not set")
+            if (!PinHashes.verify(request.currentPin, row[DevicePinsTable.pinHash])) {
+                throw ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "Invalid PIN")
+            }
+            DevicePinsTable.update({
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq deviceId)
+            }) {
+                it[DevicePinsTable.pinHash] = PinHashes.hash(request.newPin)
+                it[DevicePinsTable.failedAttempts] = 0
+                it[DevicePinsTable.lockCount] = 0
+                it[DevicePinsTable.lockedUntil] = null
+            }
+        }
+    }
+
+    suspend fun deletePin(userId: String, deviceId: String) = withContext(Dispatchers.IO) {
+        val devId = parseUuid(deviceId)
+        transaction {
+            val deleted = DevicePinsTable.deleteWhere {
+                (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq devId)
+            }
+            if (deleted == 0) throw ApiException(HttpStatusCode.Unauthorized, "INVALID_PIN", "PIN is not set")
+        }
+    }
+
+    suspend fun getPinDevices(userId: String): List<DevicePinDto> = withContext(Dispatchers.IO) {
+        transaction {
+            DevicePinsTable.selectAll().where { DevicePinsTable.userId eq uuidFrom(userId) }.map { row ->
+                DevicePinDto.from(row.toPinRecord())
+            }
+        }
+    }
+
+    private fun isAdminEmail(email: String): Boolean {
+        return config.adminEmails.contains(email.trim().lowercase())
+    }
+
+    private fun anyAdminExistsInDb(): Boolean {
+        if (config.isTest) return false
+        return UsersTable.selectAll().where { UsersTable.isAdmin eq true }.any()
+    }
+
+    private fun requireUser(userId: String): UserRecord =
+        UsersTable.selectAll().where { UsersTable.id eq uuidFrom(userId) }.singleOrNull()?.toUserRecord()
+            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "User not found")
+
+    private fun requireConfiguredAuthBackend() {
+        if (keycloak == null && !localAuthEnabled) {
+            throw ApiException(
+                HttpStatusCode.BadGateway,
+                "KEYCLOAK_NOT_CONFIGURED",
+                "Keycloak is required unless AUTH_BACKEND=local is set",
+            )
+        }
+    }
+}

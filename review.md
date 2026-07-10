@@ -1,114 +1,112 @@
 # Code Review — ShopKMP (HomeWork)
 
-**Scope:** implementation in `HomeWork/` reviewed against the specification in the root `README.md`.
-**Date:** 2026-07-10
-**Reviewer:** automated code review
+**Reviewed:** Kotlin Multiplatform client (Compose) + Ktor 3.5 backend, Docker/Keycloak/OpenSearch/Fluent Bit infra.
+**Spec source:** root `README.md` (authoritative contract — **not modified**, per constraint).
+**Deviation log reviewed:** `docs/api-deviations.md`.
 
-> Note: `README.md` is treated as the authoritative, read-only contract and was **not** modified.
+## Overall impression
 
----
+This is a strong, unusually complete submission. The backend implements essentially the full API contract (auth, PIN with server-side lockout, catalog, cart, orders, payments with signed webhooks, reviews, addresses, admin fulfilment), with real transactional integrity (`forUpdate()` row locks, deterministic lock ordering to avoid deadlocks, idempotency keys, webhook replay protection). Secrets are externalized, the client uses encrypted storage (Keychain / EncryptedSharedPreferences), cleartext HTTP is blocked in release builds, and there is a genuine test suite (H2 unit + Testcontainers Postgres) plus a candid `api-deviations.md`. The findings below are refinements, not signs of a broken project.
 
-## Summary
-
-This is a strong, mature submission. The backend implements essentially the full API surface described in the README (auth + Keycloak, server-side PIN with lockout, catalog, cart, orders, payments, addresses, reviews), uses real infrastructure (PostgreSQL + Exposed + Flyway, HikariCP, Argon2id, JWKS verification, Redis-backed rate limiting), ships an end-to-end Docker Compose stack (Postgres, Keycloak, OpenSearch, Dashboards, Fluent Bit, Redis), and has a substantial test suite (~42 tests + a Postgres/Testcontainers integration test). Mobile clients correctly store tokens in EncryptedSharedPreferences (Android) / Keychain (iOS), matching the spec.
-
-The team also maintains `docs/api-deviations.md`, which already honestly documents most divergences from the contract. That is excellent practice and reduces the severity of several items below (a documented, deliberate trade-off is not the same as an unnoticed bug).
-
-The findings below are grouped **High / Medium / Low**, each with a concrete recommendation. Where an item is already acknowledged in `api-deviations.md`, that is noted.
+Severity legend: **High** = security / correctness / contract risk that should be fixed; **Medium** = real defect or notable maintainability/robustness issue; **Low** = polish / hygiene.
 
 ---
 
-## High
+## 🔴 High
 
-### H1. Token-exchange impersonation is the central security risk; Keycloak pinned to 23.0 (legacy grant)
-PIN login relies on Keycloak token exchange with `requested_subject` (legacy impersonation). The service client can mint tokens for **any** user, so a leak of `KEYCLOAK_CLIENT_SECRET` / `KEYCLOAK_PIN_EXCHANGE_SECRET` compromises every account (`Auth.kt: tokenExchange`, `docker-compose.yml`, `docs/api-deviations.md` §M8). The compose file pins `quay.io/keycloak/keycloak:23.0`, which only supports the legacy impersonation exchange — the standard, audience-scoped token exchange requires Keycloak 24+.
+### H1. Admin privilege is granted from an *unverified* email (`ADMIN_EMAILS`)
+`ShopStore` grants `isAdmin` when `isAdminEmail(email)` is true — in `register`, and again in `userByAccessToken` (`principal.roles.contains("admin") || isAdminEmail(existing.email)`). Registration creates the Keycloak user with `emailVerified: false`, and in `AUTH_BACKEND=local` mode there is no verification at all. So admin rights can be obtained by whoever registers first with an email listed in `ADMIN_EMAILS` (`admin@shopkmp.local` in `docker-compose.yml`), independent of any Keycloak role.
 
-- **Already documented** as the "top operational risk" with partial mitigations (separate low-privilege `shopkmp-pin-exchange` client, `token-exchange` role restriction, `.env`-injected secrets, `:?error` fail-fast).
-- **Recommendation:** Upgrade Keycloak to 24+ and migrate off the legacy impersonation grant to standard token exchange with a narrowly-scoped audience. Move secrets to a real secret manager (Vault / cloud KMS) with automated rotation, and replace the self-signed TLS cert with a CA-signed one before any non-demo use.
+**Recommendation:** Derive admin authority **only** from a verified source — Keycloak realm/client roles (`principal.roles`). Drop the email-based grant, or gate it behind `emailVerified == true` **and** treat `ADMIN_EMAILS` strictly as a one-time bootstrap that is disabled once a real admin exists. At minimum, require email verification before any privilege is attached to an account.
 
-### H2. User-controlled input flows into hand-built SQL strings
-`searchProducts` interpolates the search term into a raw SQL string passed to `exec(...)`, relying on manual escaping (`'` → `''`, `\` → `\\`) before `websearch_to_tsquery('russian', '$safeQuery')` (`ShopStore.kt:474-497`). `popularProducts` similarly interpolates a timestamp literal (`ShopStore.kt:520-533`). The current escaping happens to block injection, but:
-- the backslash doubling is actually **incorrect** under PostgreSQL's default `standard_conforming_strings=on` (a backslash is already literal), so it can silently alter the query text;
-- any future edit to these strings can reintroduce an injection hole, because the safety lives in ad-hoc escaping rather than the driver.
+### H2. Large, partly-inaccurate divergence between the README contract and the implementation
+The README (the grading contract) specifies `ru.shopkmp` domain-split modules, Koin DI on the backend, `shadowJar` fat-jar, OpenSearch-backed product search, Keycloak on `:8180`, Micrometer metrics, and logstash-logback-encoder. The implementation uses a flat `com.example.kursovikkmp.backend` package, manual DI, `installDist`, PostgreSQL `LIKE`/`tsvector` search, Keycloak TLS on `:8443`, `/health` only, and a custom JSON access log. These are honestly catalogued in `docs/api-deviations.md` — good practice — but that doc itself contains claims that are **no longer true**: it states "README1.md … has been removed" and that macOS artifacts are untracked, yet `README1.md` and `.DS_Store` are still present in the working tree.
 
-- **Recommendation:** Use bound parameters — `exec(sql, args = listOf(VarCharColumnType() to term))` — instead of string interpolation, for both the tsquery term and the cutoff timestamp. This removes the injection surface and the escaping-correctness question entirely.
+**Recommendation:** Since you cannot edit `README.md`, keep `api-deviations.md` as the single source of truth but make it *accurate* — reconcile the "removed"/"fixed" claims with the actual tree (delete the stale `README1.md` and `.DS_Store`, or correct the wording). For grading, be prepared to justify each contract deviation explicitly; the count is high.
 
-### H3. Registration assumes Keycloak honors the client-supplied user `id`
-`register` generates a UUID client-side, sends it as the Keycloak user `id`, and inserts a local profile row keyed by that same UUID (`ShopStore.kt:43-76`, `Auth.kt: createKeycloakUser`). If Keycloak ever ignores or rewrites the supplied `id`, the JWT `sub` on the subsequent login will not match the local row; `userByAccessToken` will then **lazily create a second profile** for the real `sub` (`ShopStore.kt:149-176`), orphaning the first and losing the phone/full-name captured at registration. There is no reconciliation path.
+### H3. Two independent JWT verification paths (defense-in-depth turns into maintenance risk)
+Protected `/api/v1` routes verify tokens via Ktor's `ktor-server-auth-jwt` (`JwkProviderBuilder`), while `KeycloakAuthBackend.verifyJwt` **re-implements** RS256/JWKS validation by hand (used for `/uploads/**` avatar serving and `userByAccessToken`). Hand-rolled JWT verification is exactly the kind of code where a subtle omission (alg confusion, missing `aud`/`iss`/`exp`/`nbf` check) becomes a full auth bypass. The current implementation looks correct, but maintaining two verifiers doubles the risk surface.
 
-- **Recommendation:** Don't trust the supplied id — after `createKeycloakUser`, read the created user's real id back from Keycloak (or derive it from the login token's `sub`) and use that as the primary key for the profile insert. Add a test that asserts `register` → `login` → `GET /users/me` returns one consistent id.
+**Recommendation:** Consolidate on a single, well-tested verifier. Reuse the Ktor JWT plugin (or the `jwks-rsa` provider) for the upload path too, rather than a bespoke `Signature`/`RSAPublicKeySpec` routine, and delete the duplicate.
 
 ---
 
-## Medium
+## 🟠 Medium
 
-### M1. Indefinite stock reservation for AUTHORIZED-but-uncaptured payments
-The background sweeper cancels only `CREATED` orders whose payment is still `PENDING` (`OrderService.kt: cancelExpiredOrders`). A CARD/SBP order that reached `AUTHORIZED` via `POST /payments/{id}/confirm` but never receives a capture webhook stays `CREATED` forever with stock reserved. This is a deliberate choice (documented) to avoid money/stock inconsistency, but it leaves a real leak.
-- **Recommendation:** Add a separate, longer timeout for `AUTHORIZED` payments that voids the authorization (mock gateway call) and then releases the stock, so reservations can't be held indefinitely.
+### M1. Full-text search discards relevance ranking
+In `ShopStore.searchProducts`, the `tsvector` path computes `tsRankIds` ordered by `ts_rank(...) DESC`, but then feeds those ids into an Exposed query that re-orders by `ProductsTable.rating DESC`. The relevance order is thrown away, so "search" returns the highest-rated matching products, not the most relevant ones. Pagination over a 200-id cap further muddies this.
 
-### M2. Fast test suite runs on H2, not the real Flyway/PostgreSQL schema
-`DatabaseFactory` builds the H2 schema via `SchemaUtils.create` (Exposed), bypassing the Flyway migrations (`DatabaseFactory.kt:47-96`). As a result the unit suite does **not** exercise PG-specific behavior: the `tsvector` trigger and `pg_trgm` index (V11/V12), CHECK constraints (`rating 1..5`), the `order_number_seq` start value, `timestamptz` casts (V7), and the circular `orders ↔ payments` FKs. Only `PostgresIntegrationTest` (checkout, Docker-gated) touches the real schema.
-- **Recommendation:** Expand Testcontainers coverage to run the core flows (auth, search, orders, payments, reviews) against real PostgreSQL + Flyway in CI, so "green" reflects production behavior. Keep H2 for fast local iteration only.
+**Recommendation:** Preserve the ts_rank order (e.g. re-sort the fetched rows by the rank index, as `popularProducts` already does with `sortOrder`), or push the price filter + pagination into the ranked SQL query itself.
 
-### M3. Static OpenAPI spec is significantly out of sync with the real routes
-`openApiSpecJson` in `Application.kt` documents a subset of endpoints. Missing (non-exhaustive): `POST/PATCH/DELETE /cart/items`, `POST /orders/{id}/cancel`, `GET /orders/{id}`, `POST /payments/{id}/confirm`, `POST /payments/{id}/refund`, `GET /payments/{id}`, `PUT/DELETE /addresses/{id}`, `PUT/DELETE /auth/pin`, `GET/DELETE /auth/pin/devices/...`, `POST /products/{id}/reviews`, `GET /products/{id}`, `PUT /users/me/avatar`. Swagger UI therefore misrepresents the API.
-- **Recommendation:** Either adopt the Ktor OpenAPI Gradle-plugin generation the README calls for, or complete the static spec and add a test that fails when a registered route has no documented path.
+### M2. `popularProducts` interpolates an ISO-8601 instant into a raw SQL `TIMESTAMP` literal
+`popularProducts` builds `... o.created_at >= TIMESTAMP '$tsLiteral'` where `tsLiteral = Instant.toString()` (e.g. `2026-06-10T12:00:00.000Z`). Comparing a `timestamptz` column against a `TIMESTAMP`-without-tz literal that carries a `Z` offset is fragile: the offset is dropped and the 30-day window silently shifts by the server's timezone; behaviour also differs between H2 and PostgreSQL. The `LIMIT` is correctly bound as a parameter — the timestamp should be too.
 
-### M4. Any authenticated user can fetch any other user's avatar
-`GET /uploads/users/**` only checks that the caller has a valid token, not that the file belongs to them (`Application.kt:204-226`). UUID filenames provide obscurity, not authorization.
-- **Recommendation:** Enforce ownership — the `{userId}` segment in the path must equal the token subject (or the user must be admin). This is a small change and closes a real (documented) cross-user read.
+**Recommendation:** Bind the cutoff as a proper `timestamptz` parameter (`exec(sql, args = listOf(...))`) instead of string interpolation, matching the pattern already used for `limit` and `searchProducts`.
 
-### M5. No idempotency on order/cart mutations
-`POST /orders` and `POST /cart/items` have no idempotency key. A double-tap or client retry after a timeout creates a duplicate order (and a duplicate `Payment`), decrementing stock twice.
-- **Recommendation:** Accept an `Idempotency-Key` header on `POST /orders` (and ideally cart writes), persist it, and return the original result on replay.
+### M3. Compensating Keycloak calls swallow failures silently
+`register`'s rollback path (`runCatching { kc.deleteKeycloakUser(...) }`), plus `deleteKeycloakUser`, `logoutAllSessions`, and `userEnabled`, discard errors via `runCatching{}.getOrNull()`. If a local-DB insert fails *and* the compensating Keycloak delete also fails, an orphaned Keycloak user is left with no trace.
 
-### M6. `CORS anyHost()` is only gated by an env flag
-When `CORS_ALLOW_ALL=true`, the server allows any origin together with the `Authorization` header (`Application.kt:109-122`). The code comment warns against production use, but a single misconfigured env var opens it.
-- **Recommendation:** Refuse to enable `anyHost()` unless `APP_ENV` is `local`/`test`, and log a loud warning. Prefer an explicit `ALLOWED_ORIGINS` allowlist everywhere else.
+**Recommendation:** Log every swallowed failure (with the user id) at WARN/ERROR so orphans are discoverable, and consider a reconciliation job. Silent `getOrNull()` on a security/identity mutation hides real incidents.
 
----
+### M4. Hand-built JSON strings for the Keycloak Admin API and audit logs
+`createKeycloakUser` assembles the user JSON via string interpolation with a manual `json()` escaper; `AdminAuditLog`/`AccessLog` do the same for log lines. The escaper covers `\`, `"`, `\n`, `\r` but this is a fragile pattern for a security-sensitive request body sent to the Keycloak Admin API.
 
-## Low
+**Recommendation:** Build these payloads with `kotlinx.serialization` (`buildJsonObject { ... }`, already imported in `Auth.kt`) instead of concatenation. Removes an entire class of escaping bugs.
 
-### L1. `api-deviations.md` claims `README1.md` "has been removed", but it still exists on disk
-`README1.md` (a stale copy of the spec) is present in the working tree (though correctly untracked/gitignored). The doc statement is inaccurate.
-- **Recommendation:** Delete the local `README1.md` or correct the note; keep `README.md` as the single source of truth.
+### M5. `ShopStore` remains a ~1,140-line god-object
+Order/Cart/Payment logic was extracted (good), but `ShopStore` still owns auth, users, categories, products, search, reviews, addresses, session, webhook plumbing, and a category-tree cache. This hurts testability and navigation.
 
-### L2. Local-mode JWT secret is random when unset
-`TokenService` generates a random `LOCAL_JWT_SECRET` if none is provided, invalidating all tokens on restart (`Auth.kt:38-44`). It warns, and this only affects local/test mode.
-- **Recommendation:** Fine as-is; optionally fail fast in non-local mode if the secret is missing.
+**Recommendation:** Continue the split into `UserService`, `CatalogService`/`SearchService`, `ReviewService`, `AddressService`, mirroring the README's domain packages. This also moves you toward the contract's module structure (see H2).
 
-### L3. Brand / package divergence from the spec
-Project is `KursovikKMP` / package `com.example.kursovikkmp` rather than the README's `ShopKMP` / `ru.shopkmp` (documented, cosmetic).
-- **Recommendation:** Rename before any external release; no functional impact now.
+### M6. Test/config coupling through global `System.getProperty`/`setProperty`
+Behaviour is toggled via `shopkmp.test`, `shopkmp.auth.backend`, `shopkmp.admin.emails`, `PAYMENT_WEBHOOK_SECRET` system properties that tests set and clear. This is global mutable state: tests cannot run in parallel safely, and a missed `clearProperty` in a failing test can leak into the next.
 
-### L4. `ShopStore` remains a ~1,255-line god object
-`OrderService`/`PaymentService` were extracted (good), but catalog, cart, users, addresses, reviews, PIN and token logic still live in one class.
-- **Recommendation:** Continue the domain split (and adopt Koin on the backend as the README specifies) to match the intended `plugins/auth/catalog/...` structure.
-
-### L5. Bundled/omitted stack pieces vs. README (all documented)
-Search via PostgreSQL (`tsvector`/`pg_trgm`) instead of OpenSearch; `/health` only instead of Micrometer metrics; custom `AccessLog` instead of `logstash-logback-encoder`; manual DI instead of Koin; static Swagger UI instead of plugin generation.
-- **Recommendation:** Acceptable for the demo and clearly logged; list them as explicit "next steps" so reviewers of the spec aren't surprised.
-
-### L6. Android client uses cleartext HTTP to the emulator host
-`defaultServerUrl()` returns `http://10.0.2.2:8080` (dev-only, matches the app stub).
-- **Recommendation:** Ensure the release build points at HTTPS and that a network-security-config forbids cleartext outside debug.
+**Recommendation:** Thread configuration through an injected config object (or Ktor `ApplicationConfig`) instead of process-global properties; reserve env/system props for the real entrypoint.
 
 ---
 
-## What is done well
+## 🟡 Low
 
-- **Concurrency & integrity:** consistent `forUpdate()` row locking, deterministic product-lock ordering in checkout to avoid deadlocks, unique indexes for cart/reviews/device-PIN, FK constraints mirrored in both Flyway and Exposed, and DB-backed webhook de-duplication with HMAC + timestamp + nonce replay protection.
-- **Auth hardening:** Argon2id for passwords and PINs, server-side PIN lockout with escalating locks and eventual deletion, JWKS verification with rotation-aware caching, audience/`azp` checks, and rate limiting across auth endpoints (Redis-backed with in-memory fallback and `X-Forwarded-For` handling behind trusted proxies).
-- **Correctness details:** price snapshots frozen into `order_items` at checkout, nullable product rating recomputed on review changes, path-traversal guards on file serving, and admin actions gated by token roles (not client headers) with an audit log.
-- **Honesty:** `docs/api-deviations.md` is a genuinely useful, candid record of trade-offs.
+### L1. Dead / duplicated code
+- `ShopStore.paymentWebhook(...)` (legacy, passes `"deprecated-legacy-nonce"`), plus `markWebhookProcessed` / `removeWebhookNonce`, appear unused now that the route calls `paymentWebhookAtomic`.
+- The static OpenAPI spec in `Application.kt` defines `CartDto` and `CartItemDto` **twice** (the later definitions silently override the earlier ones).
+
+**Recommendation:** Delete the superseded webhook helpers and the duplicate schema blocks.
+
+### L2. Stale local artifacts in the tree
+`README1.md` and `.DS_Store` are present (gitignored, but on disk) despite `api-deviations.md` claiming they were removed.
+
+**Recommendation:** Remove them so the repo matches its own documentation.
+
+### L3. Log writer threads have no graceful shutdown
+`AccessLog` / `AdminAuditLog` use daemon `while(true)` writer threads draining a bounded queue. On shutdown the daemon threads are killed and any queued entries are lost.
+
+**Recommendation:** Register a shutdown hook (or use the Ktor `ApplicationStopping` event) to drain the queue before exit.
+
+### L4. `PATCH /cart/items/{id}` with `quantity:0` requires the product to still exist
+`updateCartItem` loads the product (`... ?: 404 PRODUCT_NOT_FOUND`) before deleting the line, so a cart line for a since-deleted product cannot be removed via PATCH-to-zero (only via `DELETE`, which correctly does not require existence).
+
+**Recommendation:** Skip the product lookup when `quantity <= 0`, since that branch only deletes.
+
+### L5. Magic numbers scattered across the code
+TTLs, rate limits, lockout thresholds, cache windows, and expiry intervals are inline literals (`5`, `300`, `2_592_000L`, `86400L`, …).
+
+**Recommendation:** Centralize into a config/constants object for discoverability and easier tuning.
+
+### L6. Runtime image generation in a backend
+`MockImages` renders product PNGs with `java.awt` on demand (nicely handled — the Dockerfile even installs `fontconfig`/`ttf-dejavu`). Fine for a demo, but unusual for a service and adds an AWT dependency to the request path.
+
+**Recommendation:** Pre-generate/serve static placeholder assets; keep AWT out of the hot path. (Acceptable to leave for the demo.)
 
 ---
 
-## Suggested priority order
+## What was done well (worth keeping)
 
-1. H2 (parameterize SQL) and H3 (fix registration id reconciliation) — small, high-value correctness/security fixes.
-2. M4 (avatar ownership) and M5 (order idempotency) — small changes closing real gaps.
-3. M2 (Postgres in CI) — raises confidence in everything else.
-4. H1 (Keycloak 24+ / token-exchange migration) — larger, required before production.
-5. Remaining Medium/Low items as cleanup.
+- **Concurrency & integrity:** `forUpdate()` locks, deterministic product-lock ordering in `createOrder`, DB-backed idempotency keys, HMAC + timestamp + nonce webhook replay protection, atomic PIN lockout with escalating lock counts.
+- **Security posture:** externalized secrets with `:?` fail-fast in compose, placeholder-only realm export, encrypted client token storage, avatar path-traversal + content-type + size validation, admin role read from token (not client header), IP rate limiting with Redis backend option.
+- **Honesty & docs:** `api-deviations.md` proactively documents contract gaps and their rationale — exactly the right instinct (just keep it accurate; see H2).
+- **Tests:** meaningful end-to-end flows (register → PIN → cart → order → pay → webhook → review), negative cases, and a real Postgres integration test.
+
+---
+
+*Note: `README.md` was treated as read-only and was not modified during this review.*
