@@ -133,6 +133,9 @@ services:
       node.name: shopkmp-opensearch-node
       discovery.type: single-node
       bootstrap.memory_lock: "true"
+      # LOCAL DEMO ONLY: security plugin disabled. Never reuse in production —
+      # OpenSearch will accept unauthenticated requests. Enable security and
+      # configure TLS/auth before any non-local deployment.
       DISABLE_SECURITY_PLUGIN: "true"
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
@@ -175,6 +178,7 @@ services:
       - "127.0.0.1:5601:5601"
     environment:
       OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      # LOCAL DEMO ONLY: dashboards security disabled. See opensearch service comment.
       DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
     depends_on:
       opensearch:

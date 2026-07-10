@@ -1,6 +1,6 @@
 # API Deviations from Contract
 
-> **Stack-Level Deviation:** Search uses PostgreSQL FTS (`tsvector` + `websearch_to_tsquery('russian', ?)` with `pg_trgm` GIN fallback), not OpenSearch. OpenSearch is wired only for logs (Fluent Bit → OpenSearch). Full OpenSearch search integration remains an explicit next step. See [Search](#search) section for details.
+> **Stack-Level Deviation:** Search uses PostgreSQL FTS (`tsvector` + `websearch_to_tsquery('russian', ?)` with `pg_trgm` GIN fallback), not OpenSearch. OpenSearch is wired only for logs (Fluent Bit → OpenSearch). The root README §Product and §"Архитектурное видение" describe OpenSearch as the search backend; this is a known gap — the implementation uses PostgreSQL. Full OpenSearch search integration remains an explicit next step. See [Search](#search) section for details.
 
 This document lists known deviations between the API implementation and the contract defined in the root `README.md`.
 These are intentional design decisions or trade-offs for the demo environment.
@@ -126,6 +126,10 @@ JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` wi
 | Redis service | README: not listed in services | Actual: redis:7-alpine in docker-compose for rate-limiter backend | Rate-limiter uses Redis with in-memory fallback; REDIS_URL optional |
 | Rate-limiter | README: not described | Actual: AuthRateLimiter with Redis + X-Forwarded-For for trusted proxies | See Security Notes / Scalability sections |
 
+### iOS Base URL Configuration
+
+iOS resolves the server base URL from `Info.plist` key `BackendServerURL` = `$(BACKEND_SERVER_URL)`, defined in the target build settings (`project.pbxproj` — Debug: `http://127.0.0.1:8080`, Release: `https://api.shopkmp.example.com`), mirroring Android `BuildConfig.SERVER_URL`. Cleartext is allowed for local networking via `NSAllowsLocalNetworking`. Kotlin code falls back to `http://127.0.0.1:8080` when the Info.plist key is missing or blank.
+
 ## Backend Stack
 
 | Component | Expected | Actual | Reason |
@@ -167,7 +171,7 @@ JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` wi
 
 | Rule | Contract | Implementation | Reason |
 |---|---|---|---|
-| PIN must not be user's date of birth | Validated on PIN set | Not validated | User profile has no date-of-birth field; adding it requires schema, UI, and GDPR considerations beyond demo scope |
+| PIN must not be user's date of birth | Validated on PIN set | Not validated | User profile has no date-of-birth field; adding it requires schema, UI, and GDPR considerations beyond demo scope. Intentionally deferred. |
 
 ## Password Policy
 

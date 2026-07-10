@@ -184,17 +184,25 @@ internal class UserService(
             if (existing != null) {
                 throw ApiException(HttpStatusCode.Conflict, "PIN_ALREADY_SET", "PIN already set")
             }
-            DevicePinsTable.insert {
-                it[DevicePinsTable.id] = uuidFrom(uuid())
-                it[DevicePinsTable.userId] = uuidFrom(userId)
-                it[DevicePinsTable.deviceId] = deviceId
-                it[DevicePinsTable.deviceName] = request.deviceName
-                it[DevicePinsTable.pinHash] = PinHashes.hash(request.pin)
-                it[DevicePinsTable.failedAttempts] = 0
-                it[DevicePinsTable.lockCount] = 0
-                it[DevicePinsTable.lockedUntil] = null
-                it[DevicePinsTable.createdAt] = nowInstant()
-                it[DevicePinsTable.lastUsedAt] = nowInstant()
+            try {
+                DevicePinsTable.insert {
+                    it[DevicePinsTable.id] = uuidFrom(uuid())
+                    it[DevicePinsTable.userId] = uuidFrom(userId)
+                    it[DevicePinsTable.deviceId] = deviceId
+                    it[DevicePinsTable.deviceName] = request.deviceName
+                    it[DevicePinsTable.pinHash] = PinHashes.hash(request.pin)
+                    it[DevicePinsTable.failedAttempts] = 0
+                    it[DevicePinsTable.lockCount] = 0
+                    it[DevicePinsTable.lockedUntil] = null
+                    it[DevicePinsTable.createdAt] = nowInstant()
+                    it[DevicePinsTable.lastUsedAt] = nowInstant()
+                }
+            } catch (insertError: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                val sqlState = (insertError.cause as? java.sql.SQLException)?.sqlState
+                if (sqlState == "23505") {
+                    throw ApiException(HttpStatusCode.Conflict, "PIN_ALREADY_SET", "PIN already set")
+                }
+                throw insertError
             }
         }
     }

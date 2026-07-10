@@ -127,6 +127,67 @@ class PinLockoutTest {
     }
 
     @Test
+    fun createPinSharedDeviceIdReturns409() = testApplication {
+        application { module() }
+
+        val userA = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"sharedpin-a@example.com","password":"S3cret!pass","fullName":"User A","phone":"+79130000101"}""",
+        )
+        val tokenA = userA.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(tokenA)
+
+        client.postJson(
+            "/api/v1/auth/pin",
+            """{"deviceId":"33333333-3333-3333-3333-333333333333","deviceName":"Shared Device","pin":"4821"}""",
+            tokenA,
+        )
+
+        val userB = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"sharedpin-b@example.com","password":"S3cret!pass","fullName":"User B","phone":"+79130000102"}""",
+        )
+        val tokenB = userB.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(tokenB)
+
+        val conflict = client.postJson(
+            "/api/v1/auth/pin",
+            """{"deviceId":"33333333-3333-3333-3333-333333333333","deviceName":"Shared Device","pin":"5139"}""",
+            tokenB,
+        )
+        assertEquals(HttpStatusCode.Conflict, conflict.status)
+        val body = conflict.bodyJson().jsonObject
+        assertEquals("PIN_ALREADY_SET", body["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun createPinSameUserSameDeviceReturns409() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"duplicatepin@example.com","password":"S3cret!pass","fullName":"Dup Pin User","phone":"+79130000103"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        client.postJson(
+            "/api/v1/auth/pin",
+            """{"deviceId":"44444444-4444-4444-4444-444444444444","deviceName":"Pixel 8","pin":"4821"}""",
+            accessToken,
+        )
+
+        val duplicate = client.postJson(
+            "/api/v1/auth/pin",
+            """{"deviceId":"44444444-4444-4444-4444-444444444444","deviceName":"Pixel 8","pin":"5139"}""",
+            accessToken,
+        )
+        assertEquals(HttpStatusCode.Conflict, duplicate.status)
+        val body = duplicate.bodyJson().jsonObject
+        assertEquals("PIN_ALREADY_SET", body["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun sessionEndpointReturns401WithoutToken() = testApplication {
         application { module() }
 

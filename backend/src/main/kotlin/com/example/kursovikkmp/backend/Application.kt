@@ -389,6 +389,9 @@ private class AuthRateLimiter {
     }.getOrNull()
 
     init {
+        if (redisPool == null) {
+            System.err.println("WARNING: REDIS_URL is not set; AuthRateLimiter falls back to in-memory per-instance buckets. Rate limits are NOT enforced across replicas. Set REDIS_URL for distributed rate limiting.")
+        }
         Thread({
             while (true) {
                 try {
@@ -893,7 +896,7 @@ private val openApiSpecJson = """
         "required": ["deliveryAddressId", "paymentMethod"],
         "properties": {
           "deliveryAddressId": { "type": "string" },
-          "paymentMethod": { "type": "string", "enum": ["CARD", "SBP"] },
+          "paymentMethod": { "type": "string", "enum": ["CARD", "SBP", "ON_DELIVERY"] },
           "comment": { "type": "string", "nullable": true }
         }
       },
@@ -989,7 +992,7 @@ private val openApiSpecJson = """
     "/categories/{id}/children": { "get": { "summary": "List child categories", "tags": ["Catalog"], "responses": { "200": { "description": "OK" } } } },
     "/products": { "get": { "summary": "List products", "tags": ["Catalog"], "parameters": [{ "name": "page", "in": "query", "schema": { "type": "integer" } }, { "name": "size", "in": "query", "schema": { "type": "integer" } }, { "name": "categoryId", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } } },
     "/products/{id}": { "get": { "summary": "Get product", "tags": ["Catalog"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" } } } },
-    "/products/search": { "get": { "summary": "Search products", "tags": ["Catalog"], "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }, { "name": "categoryId", "in": "query", "schema": { "type": "string" } }, { "name": "priceMin", "in": "query", "schema": { "type": "number" } }, { "name": "priceMax", "in": "query", "schema": { "type": "number" } }], "responses": { "200": { "description": "OK" } } } },
+    "/products/search": { "get": { "summary": "Search products", "description": "Search is implemented via PostgreSQL FTS (tsvector + pg_trgm), not OpenSearch. See docs/api-deviations.md.", "tags": ["Catalog"], "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }, { "name": "categoryId", "in": "query", "schema": { "type": "string" } }, { "name": "priceMin", "in": "query", "schema": { "type": "number" } }, { "name": "priceMax", "in": "query", "schema": { "type": "number" } }], "responses": { "200": { "description": "OK" } } } },
     "/products/popular": { "get": { "summary": "Popular products", "tags": ["Catalog"], "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer" } }], "responses": { "200": { "description": "OK" } } } },
     "/products/{id}/reviews": { "post": { "summary": "Create review", "tags": ["Reviews"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/CreateReviewRequest" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } } } },
     "/products/{id}/stock": { "patch": { "summary": "Patch product stock (admin)", "tags": ["Admin"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } } },
