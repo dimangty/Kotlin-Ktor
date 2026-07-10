@@ -36,25 +36,38 @@ internal class OrderService {
                 productsById[pid] = productRow
             }
 
-            val orderItems = cartItems.map { row ->
+            val orderItems = mutableListOf<OrderItemDto>()
+            val outOfStockItems = mutableListOf<String>()
+            cartItems.forEach { row ->
                 val productId = row[CartItemsTable.productId]
                 val productRow = productsById[productId]
                     ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
                 val stock = productRow[ProductsTable.stock]
                 val quantity = row[CartItemsTable.quantity]
                 if (stock < quantity) {
-                    throw ApiException(
-                        HttpStatusCode.Conflict,
-                        "OUT_OF_STOCK",
-                        "Item ${productRow[ProductsTable.name]} is out of stock",
-                        mapOf("items" to productId.toString()),
-                    )
+                    outOfStockItems.add(productId.toString())
+                } else {
+                    val price = productRow[ProductsTable.discountPrice] ?: productRow[ProductsTable.price]
+                    orderItems.add(OrderItemDto(productId.toString(), productRow[ProductsTable.name], quantity, price))
                 }
-                val price = productRow[ProductsTable.discountPrice] ?: productRow[ProductsTable.price]
-                ProductsTable.update({ ProductsTable.id eq productId }) {
+            }
+            if (outOfStockItems.isNotEmpty()) {
+                throw ApiException(
+                    HttpStatusCode.Conflict,
+                    "OUT_OF_STOCK",
+                    "Some items are out of stock",
+                    mapOf("items" to outOfStockItems.joinToString(",")),
+                )
+            }
+            orderItems.forEach { item ->
+                val productId = item.productId
+                val productRow = productsById[uuidFrom(productId)]
+                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+                val stock = productRow[ProductsTable.stock]
+                val quantity = item.quantity
+                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
                     it[ProductsTable.stock] = stock - quantity
                 }
-                OrderItemDto(productId.toString(), productRow[ProductsTable.name], quantity, price)
             }
 
             val orderId = uuid()

@@ -10,6 +10,10 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.call
 import io.ktor.server.application.install
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.authenticate
+import io.ktor.server.auth.jwt.JWTPrincipal
+import io.ktor.server.auth.jwt.jwt
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.calllogging.CallLogging
@@ -34,6 +38,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import com.auth0.jwk.JwkProviderBuilder
 import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
 import java.awt.Color
@@ -69,7 +74,8 @@ fun Application.module() {
         explicitNulls = false
     }
     DatabaseFactory.init()
-    val store = ShopStore()
+    val keycloak = KeycloakAuthBackend.fromEnvironment()
+    val store = ShopStore(keycloak)
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
     val adminAuditLog = AdminAuditLog(System.getenv("ADMIN_AUDIT_LOG_PATH"))
 
@@ -113,6 +119,25 @@ fun Application.module() {
         allowMethod(HttpMethod.Delete)
         allowMethod(HttpMethod.Patch)
         allowMethod(HttpMethod.Put)
+    }
+    if (keycloak != null) {
+        val jwkProvider = JwkProviderBuilder(java.net.URI.create("${keycloak.issuer}/protocol/openid-connect/certs").toURL())
+            .cached(10, 24, java.util.concurrent.TimeUnit.HOURS)
+            .rateLimited(10, 1, java.util.concurrent.TimeUnit.MINUTES)
+            .build()
+        install(Authentication) {
+            jwt("keycloak-jwt") {
+                realm = keycloak.issuer
+                verifier(jwkProvider, keycloak.issuer)
+                validate { credential ->
+                    val audValues = credential.payload.audience
+                    val azp = credential.payload.getClaim("azp").asString()
+                    if (keycloak.clientId in audValues || keycloak.clientId == azp) {
+                        JWTPrincipal(credential.payload)
+                    } else null
+                }
+            }
+        }
     }
     val authRateLimiter = AuthRateLimiter()
     val isTest = System.getProperty("shopkmp.test") == "true"
@@ -218,15 +243,31 @@ fun Application.module() {
         }
 
         route("/api/v1") {
-            authRoutes(store)
-            userRoutes(store)
+            authPublicRoutes(store)
+            if (keycloak != null) {
+                authenticate("keycloak-jwt") {
+                    authProtectedRoutes(store)
+                    userRoutes(store)
+                    productProtectedRoutes(store, adminAuditLog)
+                    cartRoutes(store)
+                    orderRoutes(store, adminAuditLog)
+                    addressRoutes(store)
+                    paymentProtectedRoutes(store, adminAuditLog)
+                    reviewRoutes(store)
+                }
+            } else {
+                authProtectedRoutes(store)
+                userRoutes(store)
+                productProtectedRoutes(store, adminAuditLog)
+                cartRoutes(store)
+                orderRoutes(store, adminAuditLog)
+                addressRoutes(store)
+                paymentProtectedRoutes(store, adminAuditLog)
+                reviewRoutes(store)
+            }
             categoryRoutes(store)
-            productRoutes(store, adminAuditLog)
-            cartRoutes(store)
-            orderRoutes(store, adminAuditLog)
-            addressRoutes(store)
-            paymentRoutes(store, adminAuditLog)
-            reviewRoutes(store)
+            productPublicRoutes(store)
+            paymentPublicRoutes(store)
         }
     }
 }
@@ -508,6 +549,7 @@ private val swaggerUiHtml = """
 <html>
 <head>
     <title>ShopKMP API</title>
+    <!-- swagger-ui v5.32.8 — update via npm: npm install swagger-ui-dist@latest -->
     <link rel="stylesheet" href="/swagger-ui/swagger-ui.css">
 </head>
 <body>

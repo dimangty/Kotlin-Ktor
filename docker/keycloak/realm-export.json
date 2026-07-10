@@ -55,6 +55,20 @@
       }
     },
     {
+      "clientId": "shopkmp-pin-exchange",
+      "name": "ShopKMP PIN Exchange Client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KEYCLOAK_PIN_EXCHANGE_SECRET}",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "authorizationServicesEnabled": false,
+      "redirectUris": [],
+      "webOrigins": []
+    },
+    {
       "clientId": "shopkmp-mobile",
       "name": "ShopKMP Mobile Client",
       "enabled": true,

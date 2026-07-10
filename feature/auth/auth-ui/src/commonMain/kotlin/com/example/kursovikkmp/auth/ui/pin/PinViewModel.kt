@@ -146,7 +146,10 @@ class PinViewModel(
                 result.onSuccess {
                     replaceRoot(NavigationAction.NavigateToMain)
                 }.onFailure { error ->
-                    // M6: показываем attemptsLeft / lockedUntil из серверной ошибки
+                    if (error is AuthError.PinNotSet) {
+                        replaceRoot(NavigationAction.NavigateToLogin)
+                        return@launch
+                    }
                     val errorMessage = when (error) {
                         is AuthError.InvalidPinWithAttempts -> "Неверный PIN. Осталось попыток: ${error.attemptsLeft}"
                         is AuthError.PinLocked -> "Вход заблокирован до ${error.lockedUntil.substringAfter('T').take(8)}"

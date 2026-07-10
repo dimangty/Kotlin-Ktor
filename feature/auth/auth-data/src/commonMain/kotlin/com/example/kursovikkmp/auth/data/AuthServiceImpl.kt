@@ -128,10 +128,17 @@ class AuthServiceImpl(
                     is RemoteResult.Error.ServerError -> {
                         when (response.errorCode) {
                             "INVALID_PIN" -> {
-                                val attemptsLeft = response.details?.get("attemptsLeft")?.toIntOrNull()
-                                if (attemptsLeft != null) AuthError.InvalidPinWithAttempts(attemptsLeft)
-                                else AuthError.InvalidPin
-                            }
+                        val attemptsLeft = response.details?.get("attemptsLeft")?.toIntOrNull()
+                        val lockedUntil = response.details?.get("lockedUntil")
+                        if (attemptsLeft != null) {
+                            AuthError.InvalidPinWithAttempts(attemptsLeft)
+                        } else if (lockedUntil != null) {
+                            AuthError.PinLocked(lockedUntil)
+                        } else {
+                            backendSession.clearPin()
+                            AuthError.PinNotSet
+                        }
+                    }
                             "PIN_LOCKED" -> {
                                 val lockedUntil = response.details?.get("lockedUntil")
                                 if (lockedUntil != null) AuthError.PinLocked(lockedUntil)

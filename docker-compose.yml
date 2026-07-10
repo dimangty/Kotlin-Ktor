@@ -18,6 +18,8 @@ services:
       KEYCLOAK_REALM: shopkmp
       KEYCLOAK_CLIENT_ID: shopkmp-backend
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?KEYCLOAK_CLIENT_SECRET must be set in .env}
+      KEYCLOAK_PIN_EXCHANGE_CLIENT_ID: shopkmp-pin-exchange
+      KEYCLOAK_PIN_EXCHANGE_SECRET: ${KEYCLOAK_PIN_EXCHANGE_SECRET:?KEYCLOAK_PIN_EXCHANGE_SECRET must be set in .env}
       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD must be set in .env}
       KEYCLOAK_REALM_ADMIN_PASSWORD: ${KEYCLOAK_REALM_ADMIN_PASSWORD:?KEYCLOAK_REALM_ADMIN_PASSWORD must be set in .env}
@@ -102,6 +104,7 @@ services:
       KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/conf/server.crt.pem
       KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/conf/server.key.pem
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?KEYCLOAK_CLIENT_SECRET must be set in .env}
+      KEYCLOAK_PIN_EXCHANGE_SECRET: ${KEYCLOAK_PIN_EXCHANGE_SECRET:?KEYCLOAK_PIN_EXCHANGE_SECRET must be set in .env}
     depends_on:
       keycloak-db:
         condition: service_healthy

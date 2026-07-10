@@ -29,7 +29,7 @@ These are intentional design decisions or trade-offs for the demo environment.
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
 | `GET /users/me` | 404 `USER_NOT_FOUND` for missing user | 401 `INVALID_TOKEN` | Valid token with missing profile is an auth issue, not a resource issue |
-| `POST /auth/pin/login` | 404 `PIN_NOT_SET` for missing device | 401 `INVALID_PIN` | Eliminates oracle: same code for missing and wrong PIN |
+| `POST /auth/pin/login` | 404 `PIN_NOT_SET` for missing device | 401 `INVALID_PIN` | Eliminates oracle: same code for missing and wrong PIN. Client distinguishes: when `details` contains neither `attemptsLeft` nor `lockedUntil`, PIN is treated as not set → client clears `isPinConfigured` and redirects to password login |
 | `DELETE /auth/pin` / `PUT /auth/pin` | 404 `PIN_NOT_SET` for missing PIN | 401 `INVALID_PIN` | Consistent with PIN login error codes |
 
 ## Webhook
@@ -58,8 +58,9 @@ Implications:
 - **Keycloak runs in `start` mode (production) with TLS enabled** (self-signed certificate for demo). The `start-dev` mode is no longer used.
 - **Mitigations implemented:**
   - Token-exchange policy in `realm-export.json` scoped to `token-exchange` realm role (not in default roles), preventing unauthorized token exchange by arbitrary authenticated users.
+  - **Separate low-privilege exchange client** (`shopkmp-pin-exchange`) used for token exchange instead of the main `shopkmp-backend` client. The main client no longer has token-exchange capability, limiting blast radius.
   - Client secret and admin password are injected from environment variables at import time via `entrypoint.sh` — no hardcoded secrets in the realm export.
-  - The entrypoint script grants the `token-exchange` role to the backend service account after startup.
+  - The entrypoint script grants the `token-exchange` role to the PIN exchange service account after startup (not the main backend client).
   - `.env.example` uses placeholder values; real secrets are in `.env` (gitignored).
   - `docker-compose.yml` uses `:?error` fail-fast for all secrets — the stack refuses to start without them.
   - IP rate-limiting now covers PIN endpoints (see M1/M2: `AuthRateLimiter` + Redis + `X-Forwarded-For`), providing an additional layer against distributed PIN probing.
@@ -75,6 +76,10 @@ Implications:
 - **Fixed**: Client secret (`shopkmp_backend_secret`) and admin password (`admin_secret`) are no longer committed in `docker/keycloak/realm-export.json`. They are injected via `entrypoint.sh` using `sed` substitution from environment variables at import time.
 - **`docker-compose.yml`** security-sensitive variables now use `:?error` fail-fast syntax instead of `:-default` fallbacks. The stack will refuse to start if secrets are not provided.
 - **Rotated**: The demo secrets previously committed (`shopkmp_backend_secret`, `admin_secret`, `shopkmp_secret`, `keycloak_secret`, `shopkmp_webhook_secret_2026`) are no longer usable defaults. Use `.env.example` as a template and fill in strong secrets.
+
+### JWT Verification Strategy
+
+JWT verification for protected API routes (`/api/v1`) uses `ktor-server-auth-jwt` with `JwkProviderBuilder` (Keycloak mode). The `authenticate("keycloak-jwt")` block validates token signature, issuer, audience, and expiration before reaching route handlers. Local-mode `TokenService` retains manual HS256 verification for tests and local development. The manual RS256/JWKS verification in `KeycloakAuthBackend` remains only as a fallback for non-API endpoints (e.g., `/uploads/*` avatar serving).
 
 ## Search
 
@@ -108,8 +113,12 @@ Implications:
 
 | Aspect | Expected | Actual | Reason |
 |---|---|---|---|
-| Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | `docker/backend/Dockerfile` (installDist, JDK 21 base image) | Docker images use JDK 21; bytecode target stays at JVM 17 for local dev compatibility |
+| Dockerfile | `docker/backend/Dockerfile` (multi-stage, shadowJar, JDK 21) | `docker/backend/Dockerfile` (installDist, JDK 21 base image) | Docker images use JDK 21; bytecode target and toolchain are JVM 21 |
 | JDK target | JDK 21 (LTS) | JVM 21 bytecode target, JDK 21 Docker image | Matching spec: jvmTarget and toolchain bumped to 21 |
+| Keycloak port | README: http://localhost:8180 | Actual: https://localhost:8443 only (--http-enabled=false) | TLS-only for security; HTTP disabled in production start mode |
+| Fluent Bit log path | README: /var/log/app/app.log | Actual: /var/log/shopkmp/shopkmp.access.log | Path aligned between docker-compose (ACCESS_LOG_PATH) and fluent-bit.conf (Path) |
+| Redis service | README: not listed in services | Actual: redis:7-alpine in docker-compose for rate-limiter backend | Rate-limiter uses Redis with in-memory fallback; REDIS_URL optional |
+| Rate-limiter | README: not described | Actual: AuthRateLimiter with Redis + X-Forwarded-For for trusted proxies | See Security Notes / Scalability sections |
 
 ## Backend Stack
 
@@ -117,6 +126,7 @@ Implications:
 |---|---|---|---|
 | Ktor | 3.5 | 3.5.0 | Updated to Ktor 3.5.0 |
 | DI (Koin) | Koin on backend | Manual `ShopStore` injection into routes | Simplifies wiring for demo scope; Koin can be added after modularization |
+| Package structure | Domain-split `ru.shopkmp/{plugins,auth,catalog,...}` | Flat `com.example.kursovikkmp.backend` package | Single-package demo structure; `OrderService`/`PaymentService` already extracted from `ShopStore` (~1200 lines god-object) — further domain split is a maintainability TODO |
 | OpenAPI / Swagger | Gradle plugin generation | Static OpenAPI spec + Swagger UI at `/swagger` and `/openapi.json` | Swagger UI serves the spec; full code generation can be added later |
 | Monitoring | Micrometer metrics | `/health` endpoint only | Health endpoint covers basic availability; full metrics require Prometheus/Grafana stack |
 | Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) + `AdminAuditLog` (admin action journal) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
@@ -165,6 +175,12 @@ Implications:
 |---|---|---|---|
 | Email verification | Email should be verified | `emailVerified: false` on Keycloak user creation | Users must verify email separately; demo-ready but correct for security |
 | Full name | Given + family name | Split into `firstName` / `lastName` | `fullName` is split by last word into surname, rest into given name |
+
+## Naming
+
+| Aspect | Expected | Actual | Reason |
+|---|---|---|---|
+| Project name | ShopKMP / `ru.shopkmp` | `rootProject.name = "KursovikKMP"`, package `com.example.kursovikkmp` | Cosmetic brand divergence; no functional impact |
 
 ## Notes
 

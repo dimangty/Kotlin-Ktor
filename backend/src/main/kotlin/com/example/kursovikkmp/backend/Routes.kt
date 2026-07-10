@@ -7,6 +7,9 @@ import io.ktor.http.content.forEachPart
 import io.ktor.http.content.streamProvider
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
+import io.ktor.server.auth.authenticate
+import io.ktor.server.auth.jwt.JWTPrincipal
+import io.ktor.server.auth.principal
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.request.receiveText
@@ -29,13 +32,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
-internal fun Route.authRoutes(store: ShopStore) {
+internal fun Route.authPublicRoutes(store: ShopStore) {
     route("/auth") {
-        get("/session") {
-            val user = call.requireUser(store)
-            val deviceId = call.request.queryParameters["deviceId"]
-            call.respond(store.sessionResponse(user.id, deviceId))
-        }
         post("/register") {
             val request = call.receive<RegisterRequest>()
             call.respondWithStatus(HttpStatusCode.Created, store.register(request))
@@ -45,6 +43,19 @@ internal fun Route.authRoutes(store: ShopStore) {
         }
         post("/refresh") {
             call.respond(store.refresh(call.receive()))
+        }
+        post("/pin/login") {
+            call.respond(store.loginByPin(call.receive()))
+        }
+    }
+}
+
+internal fun Route.authProtectedRoutes(store: ShopStore) {
+    route("/auth") {
+        get("/session") {
+            val user = call.requireUser(store)
+            val deviceId = call.request.queryParameters["deviceId"]
+            call.respond(store.sessionResponse(user.id, deviceId))
         }
         post("/logout") {
             val user = call.requireUser(store)
@@ -56,9 +67,6 @@ internal fun Route.authRoutes(store: ShopStore) {
             val user = call.requireUser(store)
             store.createPin(user.id, call.receive())
             call.respondWithStatus(HttpStatusCode.Created)
-        }
-        post("/pin/login") {
-            call.respond(store.loginByPin(call.receive()))
         }
         put("/pin") {
             val user = call.requireUser(store)
@@ -151,7 +159,7 @@ internal fun Route.categoryRoutes(store: ShopStore) {
     }
 }
 
-internal fun Route.productRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
+internal fun Route.productPublicRoutes(store: ShopStore) {
     route("/products") {
         get("/search") {
             call.respond(
@@ -181,14 +189,6 @@ internal fun Route.productRoutes(store: ShopStore, adminAuditLog: AdminAuditLog)
         get("/{id}") {
             call.respond(store.getProduct(call.requiredPath("id")))
         }
-        patch("/{id}/stock") {
-            val admin = call.requireAdmin(store)
-            val productId = call.requiredPath("id")
-            val request = call.receive<StockPatchRequest>()
-            val result = store.patchStock(productId, request.delta)
-            adminAuditLog.write("PATCH_STOCK", admin.id, "product", productId, "{\"delta\":${request.delta}}", call.traceId())
-            call.respond(result)
-        }
         get("/{id}/reviews") {
             call.respond(
                 store.getReviews(
@@ -197,6 +197,19 @@ internal fun Route.productRoutes(store: ShopStore, adminAuditLog: AdminAuditLog)
                     size = call.queryInt("size", 20),
                 ),
             )
+        }
+    }
+}
+
+internal fun Route.productProtectedRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
+    route("/products") {
+        patch("/{id}/stock") {
+            val admin = call.requireAdmin(store)
+            val productId = call.requiredPath("id")
+            val request = call.receive<StockPatchRequest>()
+            val result = store.patchStock(productId, request.delta)
+            adminAuditLog.write("PATCH_STOCK", admin.id, "product", productId, "{\"delta\":${request.delta}}", call.traceId())
+            call.respond(result)
         }
         post("/{id}/reviews") {
             val user = call.requireUser(store)
@@ -289,16 +302,8 @@ internal fun Route.addressRoutes(store: ShopStore) {
     }
 }
 
-internal fun Route.paymentRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
+internal fun Route.paymentPublicRoutes(store: ShopStore) {
     route("/payments") {
-        get("/{id}") {
-            val user = call.requireUser(store)
-            call.respond(store.getPayment(user.id, call.requiredPath("id")))
-        }
-        post("/{id}/confirm") {
-            val user = call.requireUser(store)
-            call.respond(store.confirmPayment(user.id, call.requiredPath("id")))
-        }
         post("/webhook") {
             val body = call.receiveText()
             val webhookId = validateWebhookSignature(call, body)
@@ -307,6 +312,19 @@ internal fun Route.paymentRoutes(store: ShopStore, adminAuditLog: AdminAuditLog)
                 throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
             }
             call.respondWithStatus(HttpStatusCode.NoContent)
+        }
+    }
+}
+
+internal fun Route.paymentProtectedRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
+    route("/payments") {
+        get("/{id}") {
+            val user = call.requireUser(store)
+            call.respond(store.getPayment(user.id, call.requiredPath("id")))
+        }
+        post("/{id}/confirm") {
+            val user = call.requireUser(store)
+            call.respond(store.confirmPayment(user.id, call.requiredPath("id")))
         }
         post("/{id}/refund") {
             val admin = call.requireAdmin(store)
@@ -336,6 +354,12 @@ private fun ApplicationCall.queryInt(name: String, default: Int): Int =
     request.queryParameters[name]?.toIntOrNull() ?: default
 
 private suspend fun ApplicationCall.requireUser(store: ShopStore): UserRecord {
+    val principal = principal<JWTPrincipal>()
+    if (principal != null) {
+        val userId = principal.payload.subject
+            ?: throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Token subject is missing")
+        return store.userById(userId)
+    }
     val header = request.headers[HttpHeaders.Authorization]
         ?: throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Authorization header is required")
     val token = header.removePrefix("Bearer").trim()

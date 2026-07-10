@@ -5,6 +5,7 @@ KC_HTTPS_CERT="${KC_HTTPS_CERTIFICATE_FILE:-/opt/keycloak/conf/server.crt.pem}"
 KC_HTTPS_KEY="${KC_HTTPS_CERTIFICATE_KEY_FILE:-/opt/keycloak/conf/server.key.pem}"
 KC_HTTPS_PORT="${KC_HTTPS_PORT:-8443}"
 CLIENT_SECRET="${KEYCLOAK_CLIENT_SECRET:?KEYCLOAK_CLIENT_SECRET must be set}"
+PIN_EXCHANGE_SECRET="${KEYCLOAK_PIN_EXCHANGE_SECRET:?KEYCLOAK_PIN_EXCHANGE_SECRET must be set}"
 ADMIN_PASSWORD="${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD must be set}"
 REALM_ADMIN_PASSWORD="${KEYCLOAK_REALM_ADMIN_PASSWORD:?KEYCLOAK_REALM_ADMIN_PASSWORD must be set}"
 ADMIN_USER="${KEYCLOAK_ADMIN:-admin}"
@@ -24,6 +25,7 @@ mkdir -p /opt/keycloak/data/import
 
 sed \
   -e "s|\${KEYCLOAK_CLIENT_SECRET}|${CLIENT_SECRET}|g" \
+  -e "s|\${KEYCLOAK_PIN_EXCHANGE_SECRET}|${PIN_EXCHANGE_SECRET}|g" \
   -e "s|\${KEYCLOAK_ADMIN_PASSWORD}|${ADMIN_PASSWORD}|g" \
   -e "s|\${KEYCLOAK_REALM_ADMIN_PASSWORD}|${REALM_ADMIN_PASSWORD}|g" \
   "$REALM_TEMPLATE" > "$REALM_WORKING"
@@ -58,26 +60,26 @@ if [ -n "${ADMIN_TOKEN:-}" ]; then
     | grep -o '"id":"[^"]*"' | cut -d'"' -f4 || true)
 
   if [ -n "${TOKEN_EXCHANGE_ROLE_ID:-}" ]; then
-    SERVICE_ACCOUNT_USER_ID=$(curl -ksS -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-      "https://localhost:${KC_HTTPS_PORT}/admin/realms/shopkmp/clients?clientId=shopkmp-backend" \
+    PIN_EXCHANGE_CLIENT_ID=$(curl -ksS -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+      "https://localhost:${KC_HTTPS_PORT}/admin/realms/shopkmp/clients?clientId=shopkmp-pin-exchange" \
       | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
 
-    if [ -n "${SERVICE_ACCOUNT_USER_ID:-}" ]; then
-      SERVICE_ACCOUNT_ID=$(curl -ksS -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-        "https://localhost:${KC_HTTPS_PORT}/admin/realms/shopkmp/clients/${SERVICE_ACCOUNT_USER_ID}/service-account-user" \
+    if [ -n "${PIN_EXCHANGE_CLIENT_ID:-}" ]; then
+      PIN_EXCHANGE_SERVICE_ACCOUNT_ID=$(curl -ksS -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+        "https://localhost:${KC_HTTPS_PORT}/admin/realms/shopkmp/clients/${PIN_EXCHANGE_CLIENT_ID}/service-account-user" \
         | grep -o '"id":"[^"]*"' | cut -d'"' -f4 || true)
 
-      if [ -n "${SERVICE_ACCOUNT_ID:-}" ]; then
+      if [ -n "${PIN_EXCHANGE_SERVICE_ACCOUNT_ID:-}" ]; then
         curl -ksS -X POST -H "Authorization: Bearer ${ADMIN_TOKEN}" \
           -H "Content-Type: application/json" \
-          "https://localhost:${KC_HTTPS_PORT}/admin/realms/shopkmp/users/${SERVICE_ACCOUNT_ID}/role-mappings/realm" \
+          "https://localhost:${KC_HTTPS_PORT}/admin/realms/shopkmp/users/${PIN_EXCHANGE_SERVICE_ACCOUNT_ID}/role-mappings/realm" \
           -d "[{\"id\":\"${TOKEN_EXCHANGE_ROLE_ID}\",\"name\":\"token-exchange\"}]" >/dev/null 2>&1
-        echo "Token-exchange role granted to service account."
+        echo "Token-exchange role granted to shopkmp-pin-exchange service account."
       else
-        echo "Warning: Could not find service account user ID."
+        echo "Warning: Could not find shopkmp-pin-exchange service account user ID."
       fi
     else
-      echo "Warning: Could not find shopkmp-backend client."
+      echo "Warning: Could not find shopkmp-pin-exchange client."
     fi
   else
     echo "Warning: Could not find token-exchange role."

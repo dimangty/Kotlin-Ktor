@@ -40,6 +40,9 @@ internal class TokenService {
     private val jwtJson = Json { ignoreUnknownKeys = true }
 
     init {
+        if (System.getenv("LOCAL_JWT_SECRET")?.isNotBlank() != true) {
+            System.err.println("WARNING: LOCAL_JWT_SECRET is not set; using random secret. All tokens will be invalidated on restart. Set LOCAL_JWT_SECRET for stable local sessions.")
+        }
         val cleanupInterval = accessTtlSeconds * 1000
         val timer = java.util.Timer("TokenService-cleanup", true)
         timer.scheduleAtFixedRate(
@@ -145,14 +148,16 @@ internal class TokenService {
 internal class KeycloakAuthBackend private constructor(
     private val baseUrl: String,
     private val realm: String,
-    private val clientId: String,
+    internal val clientId: String,
     private val clientSecret: String?,
+    private val exchangeClientId: String?,
+    private val exchangeClientSecret: String?,
     private val adminUser: String?,
     private val adminPassword: String?,
 ) {
+    internal val issuer = "$baseUrl/realms/$realm"
     private val httpClient = java.net.http.HttpClient.newHttpClient()
     private val kcJson = Json { ignoreUnknownKeys = true }
-    private val issuer = "$baseUrl/realms/$realm"
     private val jwksLock = Any()
     private val jwksCache = HashMap<String, RSAPublicKey>()
     private var jwksExpiresAt: Instant = Instant.EPOCH
@@ -205,14 +210,18 @@ internal class KeycloakAuthBackend private constructor(
     }
 
     suspend fun tokenExchange(userId: String): TokenResponse {
-        val payload = tokenRequest(
-            mapOf(
-                "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
-                "client_id" to clientId,
-                "requested_subject" to userId,
-                "requested_token_type" to "urn:ietf:params:oauth:token-type:refresh_token",
-            ).withClientSecret(),
+        val exchangeId = exchangeClientId ?: clientId
+        val exchangeSecret = exchangeClientSecret ?: clientSecret
+        val params = mutableMapOf(
+            "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
+            "client_id" to exchangeId,
+            "requested_subject" to userId,
+            "requested_token_type" to "urn:ietf:params:oauth:token-type:refresh_token",
         )
+        if (!exchangeSecret.isNullOrBlank()) {
+            params["client_secret"] = exchangeSecret
+        }
+        val payload = tokenRequest(params)
         return payload.toResponse(userId)
     }
 
@@ -541,6 +550,8 @@ internal class KeycloakAuthBackend private constructor(
                 realm = realm,
                 clientId = System.getenv("KEYCLOAK_CLIENT_ID") ?: "shopkmp-mobile",
                 clientSecret = System.getenv("KEYCLOAK_CLIENT_SECRET")?.takeIf { it.isNotBlank() },
+                exchangeClientId = System.getenv("KEYCLOAK_PIN_EXCHANGE_CLIENT_ID")?.takeIf { it.isNotBlank() },
+                exchangeClientSecret = System.getenv("KEYCLOAK_PIN_EXCHANGE_SECRET")?.takeIf { it.isNotBlank() },
                 adminUser = System.getenv("KEYCLOAK_ADMIN"),
                 adminPassword = System.getenv("KEYCLOAK_ADMIN_PASSWORD"),
             )

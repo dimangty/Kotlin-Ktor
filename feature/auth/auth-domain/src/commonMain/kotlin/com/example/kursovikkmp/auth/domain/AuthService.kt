@@ -18,7 +18,7 @@ sealed class AuthError : Throwable() {
     data object InvalidCredentials : AuthError()
     data object InvalidData : AuthError()
     data object InvalidPin : AuthError()
-    // M6: детальные ошибки PIN с сервера
+    data object PinNotSet : AuthError()
     data class InvalidPinWithAttempts(val attemptsLeft: Int) : AuthError()
     data class PinLocked(val lockedUntil: String) : AuthError()
 }

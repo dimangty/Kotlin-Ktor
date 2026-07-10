@@ -19,8 +19,7 @@ import org.jetbrains.exposed.sql.transactions.transaction
 
 // ShopStore — слой доступа к данным через Exposed (PostgreSQL).
 // Методы выполняются в транзакциях, состояние хранится в БД (Flyway-миграции).
-internal class ShopStore {
-    private val keycloak = KeycloakAuthBackend.fromEnvironment()
+internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAuthBackend.fromEnvironment()) {
     private val localAuthEnabled = authBackendMode() == "local"
     private val sessions = TokenService()
     private val orderService = OrderService()
@@ -184,6 +183,10 @@ internal class ShopStore {
                     ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
             }
         }
+    }
+
+    suspend fun userById(userId: String): UserRecord = withContext(Dispatchers.IO) {
+        transaction { requireUser(userId) }
     }
 
     suspend fun userDto(userId: String): UserDto = withContext(Dispatchers.IO) {
@@ -470,9 +473,27 @@ internal class ShopStore {
             }
             if (normalized.isNotBlank()) {
                 val escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                base = base.andWhere {
-                    (ProductsTable.name.lowerCase() like "%$escaped%") or
-                        (ProductsTable.description.lowerCase() like "%$escaped%")
+                val safeQuery = normalized.replace("\\", "\\\\").replace("'", "''")
+                val tsRankIds = runCatching {
+                    exec("""
+                        SELECT p.id FROM products p
+                        WHERE p.is_active = TRUE
+                          AND p.search_vector @@ websearch_to_tsquery('russian', '$safeQuery')
+                        ORDER BY ts_rank(p.search_vector, websearch_to_tsquery('russian', '$safeQuery')) DESC
+                        LIMIT 200
+                    """.trimIndent()) { rs: java.sql.ResultSet ->
+                        val ids = mutableListOf<java.util.UUID>()
+                        while (rs.next()) ids.add(rs.getObject(1) as java.util.UUID)
+                        ids
+                    }
+                }.getOrNull()
+                if (tsRankIds != null) {
+                    base = base.andWhere { ProductsTable.id inList tsRankIds }
+                } else {
+                    base = base.andWhere {
+                        (ProductsTable.name.lowerCase() like "%$escaped%") or
+                            (ProductsTable.description.lowerCase() like "%$escaped%")
+                    }
                 }
             }
             if (priceMin != null) {
