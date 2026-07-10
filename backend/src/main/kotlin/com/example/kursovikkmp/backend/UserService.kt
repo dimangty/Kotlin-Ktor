@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.backend
 
 import io.ktor.http.HttpStatusCode
+import java.sql.SQLException
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,7 +33,7 @@ internal class UserService(
                         ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token email is missing")
                     val isAdmin = principal.roles.contains("admin") ||
                         (isAdminEmail(email) && !anyAdminExistsInDb())
-                    val user = UserRecord(
+                    val userRecord = UserRecord(
                         id = principal.userId,
                         email = email,
                         passwordHash = "",
@@ -43,18 +44,39 @@ internal class UserService(
                         createdAt = nowInstant(),
                         isAdmin = isAdmin,
                     )
-                    UsersTable.insert {
-                        it[UsersTable.id] = uuidFrom(user.id)
-                        it[UsersTable.email] = user.email
-                        it[UsersTable.passwordHash] = user.passwordHash
-                        it[UsersTable.fullName] = user.fullName
-                        it[UsersTable.phone] = user.phone
-                        it[UsersTable.avatarUrl] = user.avatarUrl
-                        it[UsersTable.defaultAddressId] = null
-                        it[UsersTable.isAdmin] = user.isAdmin
-                        it[UsersTable.createdAt] = user.createdAt
+                    try {
+                        UsersTable.insert {
+                            it[UsersTable.id] = uuidFrom(userRecord.id)
+                            it[UsersTable.email] = userRecord.email
+                            it[UsersTable.passwordHash] = userRecord.passwordHash
+                            it[UsersTable.fullName] = userRecord.fullName
+                            it[UsersTable.phone] = userRecord.phone
+                            it[UsersTable.avatarUrl] = userRecord.avatarUrl
+                            it[UsersTable.defaultAddressId] = null
+                            it[UsersTable.isAdmin] = userRecord.isAdmin
+                            it[UsersTable.createdAt] = userRecord.createdAt
+                        }
+                    } catch (insertError: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                        val sqlState = (insertError.cause as? java.sql.SQLException)?.sqlState
+                        if (sqlState == "23505" && userRecord.isAdmin) {
+                            transaction {
+                                UsersTable.insert {
+                                    it[UsersTable.id] = uuidFrom(userRecord.id)
+                                    it[UsersTable.email] = userRecord.email
+                                    it[UsersTable.passwordHash] = userRecord.passwordHash
+                                    it[UsersTable.fullName] = userRecord.fullName
+                                    it[UsersTable.phone] = userRecord.phone
+                                    it[UsersTable.avatarUrl] = userRecord.avatarUrl
+                                    it[UsersTable.defaultAddressId] = null
+                                    it[UsersTable.isAdmin] = false
+                                    it[UsersTable.createdAt] = userRecord.createdAt
+                                }
+                            }
+                        } else {
+                            throw insertError
+                        }
                     }
-                    user
+                    userRecord
                 }
             }
         } ?: run {

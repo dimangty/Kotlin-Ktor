@@ -2,6 +2,7 @@ package com.example.kursovikkmp.backend
 
 import io.ktor.http.HttpStatusCode
 import java.math.BigDecimal
+import java.sql.SQLException
 import java.time.Instant
 import kotlin.math.ceil
 import kotlinx.coroutines.Dispatchers
@@ -29,114 +30,135 @@ internal class OrderService {
                 }
             }
 
-            val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.forUpdate().toList()
-            if (cartItems.isEmpty()) {
-                throw ApiException(HttpStatusCode.BadRequest, "CART_IS_EMPTY", "Cart is empty")
-            }
-            val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(request.deliveryAddressId) }.singleOrNull()
-                ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
-            if (address[AddressesTable.userId].toString() != userId) {
-                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
-            }
+            exec("SAVEPOINT create_order")
+            var fallbackOrderDto: OrderDto? = null
+            try {
+                val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.forUpdate().toList()
+                if (cartItems.isEmpty()) {
+                    throw ApiException(HttpStatusCode.BadRequest, "CART_IS_EMPTY", "Cart is empty")
+                }
+                val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(request.deliveryAddressId) }.singleOrNull()
+                    ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
+                if (address[AddressesTable.userId].toString() != userId) {
+                    throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+                }
 
-            val sortedProductIds = cartItems.map { it[CartItemsTable.productId] }.distinct()
-                .sortedBy { it.toString() }
-            val productsById = LinkedHashMap<java.util.UUID, org.jetbrains.exposed.sql.ResultRow>()
-            sortedProductIds.forEach { pid ->
-                val productRow = ProductsTable.selectAll().where { ProductsTable.id eq pid }.forUpdate().singleOrNull()
-                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-                if (!productRow[ProductsTable.isActive]) {
-                    throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
+                val sortedProductIds = cartItems.map { it[CartItemsTable.productId] }.distinct()
+                    .sortedBy { it.toString() }
+                val productsById = LinkedHashMap<java.util.UUID, org.jetbrains.exposed.sql.ResultRow>()
+                sortedProductIds.forEach { pid ->
+                    val productRow = ProductsTable.selectAll().where { ProductsTable.id eq pid }.forUpdate().singleOrNull()
+                        ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+                    if (!productRow[ProductsTable.isActive]) {
+                        throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
+                    }
+                    productsById[pid] = productRow
                 }
-                productsById[pid] = productRow
-            }
 
-            val orderItems = mutableListOf<OrderItemDto>()
-            val outOfStockItems = mutableListOf<String>()
-            cartItems.forEach { row ->
-                val productId = row[CartItemsTable.productId]
-                val productRow = productsById[productId]
-                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-                val stock = productRow[ProductsTable.stock]
-                val quantity = row[CartItemsTable.quantity]
-                if (stock < quantity) {
-                    outOfStockItems.add(productId.toString())
-                } else {
-                    val price = productRow[ProductsTable.discountPrice] ?: productRow[ProductsTable.price]
-                    orderItems.add(OrderItemDto(productId.toString(), productRow[ProductsTable.name], quantity, price))
+                val orderItems = mutableListOf<OrderItemDto>()
+                val outOfStockItems = mutableListOf<String>()
+                cartItems.forEach { row ->
+                    val productId = row[CartItemsTable.productId]
+                    val productRow = productsById[productId]
+                        ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+                    val stock = productRow[ProductsTable.stock]
+                    val quantity = row[CartItemsTable.quantity]
+                    if (stock < quantity) {
+                        outOfStockItems.add(productId.toString())
+                    } else {
+                        val price = productRow[ProductsTable.discountPrice] ?: productRow[ProductsTable.price]
+                        orderItems.add(OrderItemDto(productId.toString(), productRow[ProductsTable.name], quantity, price))
+                    }
                 }
-            }
-            if (outOfStockItems.isNotEmpty()) {
-                throw ApiException(
-                    HttpStatusCode.Conflict,
-                    "OUT_OF_STOCK",
-                    "Some items are out of stock",
-                    mapOf("items" to outOfStockItems.joinToString(",")),
-                )
-            }
-            orderItems.forEach { item ->
-                val productId = item.productId
-                val productRow = productsById[uuidFrom(productId)]
-                    ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-                val stock = productRow[ProductsTable.stock]
-                val quantity = item.quantity
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.stock] = stock - quantity
+                if (outOfStockItems.isNotEmpty()) {
+                    throw ApiException(
+                        HttpStatusCode.Conflict,
+                        "OUT_OF_STOCK",
+                        "Some items are out of stock",
+                        mapOf("items" to outOfStockItems.joinToString(",")),
+                    )
                 }
-            }
+                orderItems.forEach { item ->
+                    val productId = item.productId
+                    val productRow = productsById[uuidFrom(productId)]
+                        ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
+                    val stock = productRow[ProductsTable.stock]
+                    val quantity = item.quantity
+                    ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
+                        it[ProductsTable.stock] = stock - quantity
+                    }
+                }
 
-            val orderId = uuid()
-            val paymentId = uuid()
-            val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
-            val orderNumber = exec("SELECT NEXTVAL('order_number_seq')") { rs ->
-                rs.next()
-                rs.getInt(1)
-            } ?: throw ApiException(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Failed to generate order number")
-            OrdersTable.insert {
-                it[OrdersTable.id] = uuidFrom(orderId)
-                it[OrdersTable.number] = orderNumber
-                it[OrdersTable.userId] = uuidFrom(userId)
-                it[OrdersTable.status] = OrderStatus.CREATED.name
-                it[OrdersTable.totalAmount] = total
-                it[OrdersTable.deliveryAddressId] = uuidFrom(request.deliveryAddressId)
-                it[OrdersTable.paymentId] = null
-                it[OrdersTable.createdAt] = nowInstant()
-                it[OrdersTable.comment] = request.comment
-            }
-            orderItems.forEach { item ->
-                OrderItemsTable.insert {
-                    it[OrderItemsTable.orderId] = uuidFrom(orderId)
-                    it[OrderItemsTable.productId] = uuidFrom(item.productId)
-                    it[OrderItemsTable.productName] = item.productName
-                    it[OrderItemsTable.quantity] = item.quantity
-                    it[OrderItemsTable.priceSnapshot] = item.priceSnapshot
+                val orderId = uuid()
+                val paymentId = uuid()
+                val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
+                val orderNumber = exec("SELECT NEXTVAL('order_number_seq')") { rs ->
+                    rs.next()
+                    rs.getInt(1)
+                } ?: throw ApiException(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Failed to generate order number")
+                OrdersTable.insert {
+                    it[OrdersTable.id] = uuidFrom(orderId)
+                    it[OrdersTable.number] = orderNumber
+                    it[OrdersTable.userId] = uuidFrom(userId)
+                    it[OrdersTable.status] = OrderStatus.CREATED.name
+                    it[OrdersTable.totalAmount] = total
+                    it[OrdersTable.deliveryAddressId] = uuidFrom(request.deliveryAddressId)
+                    it[OrdersTable.paymentId] = null
+                    it[OrdersTable.createdAt] = nowInstant()
+                    it[OrdersTable.comment] = request.comment
                 }
-            }
-            PaymentsTable.insert {
-                it[PaymentsTable.id] = uuidFrom(paymentId)
-                it[PaymentsTable.orderId] = uuidFrom(orderId)
-                it[PaymentsTable.userId] = uuidFrom(userId)
-                it[PaymentsTable.method] = request.paymentMethod.name
-                it[PaymentsTable.status] = PaymentStatus.PENDING.name
-                it[PaymentsTable.amount] = total
-                it[PaymentsTable.transactionId] = null
-            }
-            OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
-                it[OrdersTable.paymentId] = uuidFrom(paymentId)
-            }
-            CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
-            val orderDto = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
-            if (!idempotencyKey.isNullOrBlank()) {
-                IdempotencyKeysTable.insert {
-                    it[IdempotencyKeysTable.key] = idempotencyKey
-                    it[IdempotencyKeysTable.userId] = uuidFrom(userId)
-                    it[IdempotencyKeysTable.endpoint] = "POST /orders"
-                    it[IdempotencyKeysTable.responseStatus] = 201
-                    it[IdempotencyKeysTable.responseBody] = orderJson.encodeToString(orderDto)
-                    it[IdempotencyKeysTable.createdAt] = nowInstant()
+                orderItems.forEach { item ->
+                    OrderItemsTable.insert {
+                        it[OrderItemsTable.orderId] = uuidFrom(orderId)
+                        it[OrderItemsTable.productId] = uuidFrom(item.productId)
+                        it[OrderItemsTable.productName] = item.productName
+                        it[OrderItemsTable.quantity] = item.quantity
+                        it[OrderItemsTable.priceSnapshot] = item.priceSnapshot
+                    }
                 }
+                PaymentsTable.insert {
+                    it[PaymentsTable.id] = uuidFrom(paymentId)
+                    it[PaymentsTable.orderId] = uuidFrom(orderId)
+                    it[PaymentsTable.userId] = uuidFrom(userId)
+                    it[PaymentsTable.method] = request.paymentMethod.name
+                    it[PaymentsTable.status] = PaymentStatus.PENDING.name
+                    it[PaymentsTable.amount] = total
+                    it[PaymentsTable.transactionId] = null
+                }
+                OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
+                    it[OrdersTable.paymentId] = uuidFrom(paymentId)
+                }
+                CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
+                val orderDto = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+                fallbackOrderDto = orderDto
+                if (!idempotencyKey.isNullOrBlank()) {
+                    IdempotencyKeysTable.insert {
+                        it[IdempotencyKeysTable.key] = idempotencyKey
+                        it[IdempotencyKeysTable.userId] = uuidFrom(userId)
+                        it[IdempotencyKeysTable.endpoint] = "POST /orders"
+                        it[IdempotencyKeysTable.responseStatus] = 201
+                        it[IdempotencyKeysTable.responseBody] = orderJson.encodeToString(orderDto)
+                        it[IdempotencyKeysTable.createdAt] = nowInstant()
+                    }
+                }
+                exec("RELEASE SAVEPOINT create_order")
+                orderDto
+            } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                val sqlState = (e.cause as? SQLException)?.sqlState
+                if (sqlState == "23505") {
+                    exec("ROLLBACK TO SAVEPOINT create_order")
+                    val cached = IdempotencyKeysTable.selectAll().where {
+                        (IdempotencyKeysTable.key eq idempotencyKey!!) and
+                            (IdempotencyKeysTable.userId eq uuidFrom(userId)) and
+                            (IdempotencyKeysTable.endpoint eq "POST /orders")
+                    }.singleOrNull()
+                    if (cached != null) {
+                        return@transaction orderJson.decodeFromString<OrderDto>(cached[IdempotencyKeysTable.responseBody])
+                    }
+                    return@transaction fallbackOrderDto!!
+                }
+                throw e
             }
-            orderDto
         }
     }
 

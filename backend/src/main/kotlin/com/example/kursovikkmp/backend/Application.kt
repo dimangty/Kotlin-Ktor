@@ -213,6 +213,24 @@ fun Application.module() {
         get("/health") {
             call.respond(mapOf("status" to "UP", "service" to "ShopKMP backend", "time" to now()))
         }
+        get("/health/ready") {
+            val dbUp = runCatching {
+                transaction { exec("SELECT 1") { } }
+                true
+            }.getOrDefault(false)
+            if (dbUp) {
+                call.respondText(
+                    """{"status":"UP","checks":{"db":"UP"}}""",
+                    io.ktor.http.ContentType.Application.Json,
+                )
+            } else {
+                call.respondText(
+                    """{"status":"DOWN","checks":{"db":"DOWN"}}""",
+                    io.ktor.http.ContentType.Application.Json,
+                    HttpStatusCode.ServiceUnavailable,
+                )
+            }
+        }
         get("/images/products/{name}") {
             val name = call.parameters["name"] ?: ""
             if (name.contains("..") || name.contains("/") || name.contains("\\")) {
@@ -255,14 +273,7 @@ fun Application.module() {
                         }
                     val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
                     val pathUserId = requestPath.substringBefore('/')
-                    val isAdmin = runCatching {
-                        val realmAccess = principal.payload.getClaim("realm_access")
-                        val roles = if (realmAccess != null) {
-                            @Suppress("UNCHECKED_CAST")
-                            (realmAccess as? Map<String, Any>)?.get("roles") as? List<String>
-                        } else null
-                        roles?.contains("admin") == true
-                    }.getOrDefault(false)
+                    val isAdmin = "admin" in extractRolesFromJWTPrincipal(principal)
                     if (pathUserId != userId && !isAdmin) {
                         call.respond(HttpStatusCode.Forbidden)
                         return@get
@@ -363,6 +374,7 @@ private class AuthRateLimiter {
     private val pinLimit = AppConstants.PIN_LIMIT
     private val changePasswordLimit = AppConstants.CHANGE_PASSWORD_LIMIT
     private val windowSeconds = AppConstants.RATE_WINDOW_SECONDS
+    private val maxBuckets = AppConstants.RATE_LIMIT_MAX_BUCKETS
 
     private val trustedProxies: Set<String> = System.getenv("TRUSTED_PROXIES")
         ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
@@ -375,6 +387,34 @@ private class AuthRateLimiter {
             JedisPool(cfg, uri.host, uri.port.coerceAtLeast(1), Protocol.DEFAULT_TIMEOUT, uri.userInfo?.takeIf { it.contains(":") }?.substringAfter(":"))
         } else null
     }.getOrNull()
+
+    init {
+        Thread({
+            while (true) {
+                try {
+                    Thread.sleep(60_000)
+                    sweepExpired()
+                } catch (_: InterruptedException) {
+                    break
+                } catch (_: Exception) { }
+            }
+        }, "AuthRateLimiter-sweeper").apply { isDaemon = true; start() }
+    }
+
+    private fun sweepExpired() {
+        val now = System.currentTimeMillis()
+        val iterator = buckets.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value.resetAt <= now) {
+                iterator.remove()
+            }
+        }
+        if (buckets.size > maxBuckets) {
+            val entries = buckets.entries.toList().sortedBy { it.value.resetAt }
+            val toRemove = entries.take((buckets.size - maxBuckets).coerceAtLeast(1))
+            toRemove.forEach { buckets.remove(it.key) }
+        }
+    }
 
     private fun clientIp(call: ApplicationCall): String {
         val remote = call.request.local.remoteAddress

@@ -372,12 +372,41 @@ private suspend fun ApplicationCall.requireUser(store: ShopStore): UserRecord {
 }
 
 private suspend fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
+    val principal = principal<JWTPrincipal>()
+    if (principal != null) {
+        val isAdmin = "admin" in extractRolesFromJWTPrincipal(principal)
+        if (!isAdmin) {
+            throw ApiException(HttpStatusCode.Forbidden, "FORBIDDEN", "Admin role is required")
+        }
+        val userId = principal.payload.subject
+            ?: throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Token subject is missing")
+        return store.userById(userId)
+    }
     val user = requireUser(store)
-    // Роль admin берётся только из подтверждённого токена, а не из клиентского заголовка.
     if (!user.isAdmin) {
         throw ApiException(HttpStatusCode.Forbidden, "FORBIDDEN", "Admin role is required")
     }
     return user
+}
+
+internal fun extractRolesFromJWTPrincipal(principal: JWTPrincipal): Set<String> {
+    val roles = mutableSetOf<String>()
+    val realmAccess = principal.payload.getClaim("realm_access").asMap()
+    if (realmAccess != null) {
+        @Suppress("UNCHECKED_CAST")
+        (realmAccess["roles"] as? List<String>)?.forEach { roles.add(it) }
+    }
+    val resourceAccess = principal.payload.getClaim("resource_access").asMap()
+    if (resourceAccess != null) {
+        resourceAccess.values.forEach { client ->
+            @Suppress("UNCHECKED_CAST")
+            (client as? Map<String, Any>)?.get("roles")?.let { r ->
+                @Suppress("UNCHECKED_CAST")
+                (r as? List<String>)?.forEach { roles.add(it) }
+            }
+        }
+    }
+    return roles
 }
 
 private val webhookJson = Json { ignoreUnknownKeys = true }

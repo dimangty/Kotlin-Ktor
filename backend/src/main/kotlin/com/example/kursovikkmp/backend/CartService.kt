@@ -73,10 +73,8 @@ internal class CartService {
                     }
                 }
             }
-        }
-        val result = buildCart(userId)
-        if (!idempotencyKey.isNullOrBlank()) {
-            transaction {
+            val result = buildCart(userId)
+            if (!idempotencyKey.isNullOrBlank()) {
                 IdempotencyKeysTable.insert {
                     it[IdempotencyKeysTable.key] = idempotencyKey
                     it[IdempotencyKeysTable.userId] = uuidFrom(userId)
@@ -86,8 +84,8 @@ internal class CartService {
                     it[IdempotencyKeysTable.createdAt] = nowInstant()
                 }
             }
+            result
         }
-        result
     }
 
     suspend fun updateCartItem(userId: String, productId: String, request: UpdateCartItemRequest): CartDto = withContext(Dispatchers.IO) {

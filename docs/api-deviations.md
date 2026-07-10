@@ -1,5 +1,7 @@
 # API Deviations from Contract
 
+> **Stack-Level Deviation:** Search uses PostgreSQL FTS (`tsvector` + `websearch_to_tsquery('russian', ?)` with `pg_trgm` GIN fallback), not OpenSearch. OpenSearch is wired only for logs (Fluent Bit → OpenSearch). Full OpenSearch search integration remains an explicit next step. See [Search](#search) section for details.
+
 This document lists known deviations between the API implementation and the contract defined in the root `README.md`.
 These are intentional design decisions or trade-offs for the demo environment.
 
@@ -81,6 +83,10 @@ Implications:
 
 JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` with `JwkProviderBuilder` (Keycloak mode). The `authenticate("keycloak-jwt")` block validates token signature, issuer, audience, and expiration before reaching route handlers. The `/uploads/users/**` avatar-serving route is now protected by the same `authenticate("keycloak-jwt")` block, eliminating the previous manual RS256/JWKS verification path. Local-mode `TokenService` retains manual HS256 verification for tests and local development.
 
+### Client Topology
+
+`shopkmp-backend` (confidential, direct access grants, service accounts) is the primary client used by the backend for password-grant login and token exchange audience. `shopkmp-mobile` (public, direct access grants) exists for future mobile-direct flows. `shopkmp-pin-exchange` (confidential) is the low-privilege exchange client. JWT audience validation accepts `shopkmp-backend` as `aud`/`azp`. Admin roles are resolved from the token's `realm_access.roles`/`resource_access` on every request (DB `is_admin` is an audit/cache field only, not used for authorization in Keycloak mode).
+
 ## Search
 
 | Endpoint | Contract | Implementation | Reason |
@@ -128,7 +134,7 @@ JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` wi
 | DI (Koin) | Koin on backend | Manual `ShopStore` injection into routes | Simplifies wiring for demo scope; Koin can be added after modularization |
 | Package structure | Domain-split `ru.shopkmp/{plugins,auth,catalog,...}` | Flat `com.example.kursovikkmp.backend` package | Single-package demo structure; `OrderService`/`PaymentService` already extracted from `ShopStore` (~1200 lines god-object) — further domain split is a maintainability TODO |
 | OpenAPI / Swagger | Gradle plugin generation | Static OpenAPI spec + Swagger UI at `/swagger` and `/openapi.json` | Swagger UI serves the spec; full code generation can be added later |
-| Monitoring | Micrometer metrics | `/health` endpoint only | Health endpoint covers basic availability; full metrics require Prometheus/Grafana stack |
+| Monitoring | Micrometer metrics | `/health` (liveness) + `/health/ready` (readiness with DB ping); full Micrometer metrics require Prometheus/Grafana stack |
 | Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) + `AdminAuditLog` (admin action journal) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
 | Testcontainers | PostgreSQL + Flyway integration tests | H2 in-memory (primary) + Testcontainers PostgreSQL (smoke, requires Docker) | H2 covers fast unit tests with FK constraints via Exposed `reference()`; PostgresIntegrationTest covers the critical checkout flow on real PostgreSQL with Flyway migrations; Docker must be available to run Postgres tests |
 
@@ -173,7 +179,8 @@ JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` wi
 
 | Aspect | Contract | Implementation | Reason |
 |---|---|---|---|
-| Email verification | Email should be verified | `emailVerified: false` on Keycloak user creation | Users must verify email separately. Admin privilege is derived from Keycloak realm/client roles only; `ADMIN_EMAILS` acts as a one-time bootstrap (first admin-email registrant gets admin only if no admin exists in DB), not an ongoing privilege source. |
+| Email verification | Email should be verified | `emailVerified: false` on Keycloak user creation | Users must verify email separately. |
+| Admin privilege | Derived from Keycloak realm/client roles only; `ADMIN_EMAILS` acts as a one-time bootstrap (first admin-email registrant gets admin only if no admin exists in DB), not an ongoing privilege source. | Admin authorization is now read from the JWT token's `realm_access.roles` / `resource_access` on every request (Routes.kt `requireAdmin`, Application.kt uploads route). DB `is_admin` is an audit/cache field only in Keycloak mode. Local mode uses DB `is_admin` as before. |
 | Full name | Given + family name | Split into `firstName` / `lastName` | `fullName` is split by last word into surname, rest into given name |
 
 ## Naming
@@ -218,4 +225,4 @@ The following items are deferred improvements documented for spec reviewer aware
 
 - README cannot be modified per project constraints; this document serves as the official deviations log.
 - `README1.md` (stale duplicate of the spec) has been removed. The root `README.md` is the sole authoritative specification. Added `README1.md` to `.gitignore` for defense-in-depth.
-- `.DS_Store` is gitignored (see `.gitignore`); any local macOS artifact is not tracked by git. This file has been removed from the working tree to keep the repository clean.
+- `.DS_Store` is gitignored (see `.gitignore`); macOS artifacts are not tracked by git. Local `.DS_Store` files are removed before packaging.

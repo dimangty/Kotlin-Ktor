@@ -105,7 +105,7 @@ internal class SearchService(private val catalogService: CatalogService) {
                     GROUP BY oi.product_id
                 ) s ON p.id = s.product_id
                 WHERE p.is_active = TRUE
-                ORDER BY COALESCE(total_qty * 1000000 + CAST(p.sold_last_30_days AS BIGINT), CAST(p.sold_last_30_days AS BIGINT)) DESC
+                ORDER BY COALESCE(total_qty, 0) DESC, p.sold_last_30_days DESC
                 LIMIT ?
             """.trimIndent(),
                 args = listOf(VarCharColumnType() to thirtyDaysAgoStr, IntegerColumnType() to limitSafe),

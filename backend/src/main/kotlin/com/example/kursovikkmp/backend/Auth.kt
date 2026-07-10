@@ -495,7 +495,7 @@ internal class KeycloakAuthBackend private constructor(
             return KeycloakAuthBackend(
                 baseUrl = url,
                 realm = realm,
-                clientId = System.getenv("KEYCLOAK_CLIENT_ID") ?: "shopkmp-mobile",
+                clientId = System.getenv("KEYCLOAK_CLIENT_ID") ?: "shopkmp-backend",
                 clientSecret = System.getenv("KEYCLOAK_CLIENT_SECRET")?.takeIf { it.isNotBlank() },
                 exchangeClientId = System.getenv("KEYCLOAK_PIN_EXCHANGE_CLIENT_ID")?.takeIf { it.isNotBlank() },
                 exchangeClientSecret = System.getenv("KEYCLOAK_PIN_EXCHANGE_SECRET")?.takeIf { it.isNotBlank() },

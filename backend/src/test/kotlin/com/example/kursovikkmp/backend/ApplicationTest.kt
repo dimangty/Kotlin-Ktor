@@ -54,6 +54,11 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.OK, health.status)
         assertEquals("UP", health.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
 
+        val healthReady = client.get("/health/ready")
+        assertEquals(HttpStatusCode.OK, healthReady.status)
+        assertEquals("UP", healthReady.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+        assertEquals("UP", healthReady.bodyJson().jsonObject["checks"]?.jsonObject?.get("db")?.jsonPrimitive?.content)
+
         val categories = client.get("/api/v1/categories")
         assertEquals(HttpStatusCode.OK, categories.status)
         assertTrue(categories.bodyJson().jsonArray.isNotEmpty())
@@ -180,6 +185,47 @@ class ApplicationTest {
         assertNotNull(items)
         assertEquals(1, items.size)
         assertEquals(3, items[0].jsonObject["quantity"]?.jsonPrimitive?.content?.toInt())
+    }
+
+    @Test
+    fun cartIdempotencyKeyReplaysSameResult() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"idemcart@example.com","password":"S3cret!pass","fullName":"Idem Cart","phone":"+79130000999"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+        val idempotencyKey = "cart-idem-key-${kotlin.random.Random.nextInt()}"
+
+        val first = client.post("/api/v1/cart/items") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            header("Idempotency-Key", idempotencyKey)
+            setBody("""{"productId":"$productId","quantity":1}""")
+        }
+        assertEquals(HttpStatusCode.OK, first.status)
+        val firstBody = first.bodyAsText()
+
+        val second = client.post("/api/v1/cart/items") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(accessToken)
+            header("Idempotency-Key", idempotencyKey)
+            setBody("""{"productId":"$productId","quantity":1}""")
+        }
+        assertEquals(HttpStatusCode.OK, second.status)
+        assertEquals(firstBody, second.bodyAsText())
+
+        val cart = client.get("/api/v1/cart") {
+            bearerAuth(accessToken)
+        }
+        val items = cart.bodyJson().jsonObject["items"]?.jsonArray
+        assertNotNull(items)
+        assertEquals(1, items.size)
+        assertEquals(1, items[0].jsonObject["quantity"]?.jsonPrimitive?.content?.toInt())
     }
 
     @Test

@@ -37,4 +37,5 @@ internal object AppConstants {
     const val PIN_LIMIT = 10
     const val CHANGE_PASSWORD_LIMIT = 5
     const val RATE_WINDOW_SECONDS = 60L
+    const val RATE_LIMIT_MAX_BUCKETS = 100_000
 }

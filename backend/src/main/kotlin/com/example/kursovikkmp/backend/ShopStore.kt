@@ -53,6 +53,7 @@ internal class ShopStore(
             val realUserId = kc.createKeycloakUser(request, clientUserId)
             try {
                 transaction {
+                    val adminFlag = isAdminEmail(email) && !anyAdminExistsInDb()
                     UsersTable.insert {
                         it[UsersTable.id] = uuidFrom(realUserId)
                         it[UsersTable.email] = email
@@ -61,14 +62,37 @@ internal class ShopStore(
                         it[UsersTable.phone] = request.phone.trim()
                         it[UsersTable.avatarUrl] = null
                         it[UsersTable.defaultAddressId] = null
-                        it[UsersTable.isAdmin] = isAdminEmail(email) && !anyAdminExistsInDb()
+                        it[UsersTable.isAdmin] = adminFlag
                         it[UsersTable.createdAt] = nowInstant()
                     }
                 }
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
-                runCatching { kc.deleteKeycloakUser(realUserId) }
-                    .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
-                throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                val sqlState = (e.cause as? java.sql.SQLException)?.sqlState
+                if (sqlState == "23505") {
+                    runCatching {
+                        transaction {
+                            UsersTable.insert {
+                                it[UsersTable.id] = uuidFrom(realUserId)
+                                it[UsersTable.email] = email
+                                it[UsersTable.passwordHash] = ""
+                                it[UsersTable.fullName] = request.fullName.trim()
+                                it[UsersTable.phone] = request.phone.trim()
+                                it[UsersTable.avatarUrl] = null
+                                it[UsersTable.defaultAddressId] = null
+                                it[UsersTable.isAdmin] = false
+                                it[UsersTable.createdAt] = nowInstant()
+                            }
+                        }
+                    }.onFailure {
+                        runCatching { kc.deleteKeycloakUser(realUserId) }
+                            .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                        throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                    }
+                } else {
+                    runCatching { kc.deleteKeycloakUser(realUserId) }
+                        .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                    throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                }
             } catch (e: Exception) {
                 runCatching { kc.deleteKeycloakUser(realUserId) }
                     .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
@@ -85,9 +109,11 @@ internal class ShopStore(
                 throw e
             }
         } else {
-            val userId = try {
-                transaction {
+            var userId: String? = null
+            try {
+                userId = transaction {
                     val newUserId = uuid()
+                    val adminFlag = isAdminEmail(email) && !anyAdminExistsInDb()
                     UsersTable.insert {
                         it[UsersTable.id] = uuidFrom(newUserId)
                         it[UsersTable.email] = email
@@ -96,15 +122,38 @@ internal class ShopStore(
                         it[UsersTable.phone] = request.phone.trim()
                         it[UsersTable.avatarUrl] = null
                         it[UsersTable.defaultAddressId] = null
-                        it[UsersTable.isAdmin] = isAdminEmail(email) && !anyAdminExistsInDb()
+                        it[UsersTable.isAdmin] = adminFlag
                         it[UsersTable.createdAt] = nowInstant()
                     }
                     newUserId
                 }
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
-                throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                val sqlState = (e.cause as? java.sql.SQLException)?.sqlState
+                if (sqlState == "23505") {
+                    userId = runCatching {
+                        transaction {
+                            val newUserId = uuid()
+                            UsersTable.insert {
+                                it[UsersTable.id] = uuidFrom(newUserId)
+                                it[UsersTable.email] = email
+                                it[UsersTable.passwordHash] = Passwords.hash(request.password)
+                                it[UsersTable.fullName] = request.fullName.trim()
+                                it[UsersTable.phone] = request.phone.trim()
+                                it[UsersTable.avatarUrl] = null
+                                it[UsersTable.defaultAddressId] = null
+                                it[UsersTable.isAdmin] = false
+                                it[UsersTable.createdAt] = nowInstant()
+                            }
+                            newUserId
+                        }
+                    }.getOrElse {
+                        throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                    }
+                } else {
+                    throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                }
             }
-            sessions.issue(userId).toResponse(userId)
+            sessions.issue(userId!!).toResponse(userId!!)
         }
     }
 
