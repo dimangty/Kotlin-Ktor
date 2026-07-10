@@ -160,7 +160,7 @@ class BackendShopRepository(
             description = description,
             priceRub = (discountPrice ?: price).toRubDouble(),
             stock = stock,
-            rating = rating,
+            rating = rating ?: 0.0,
             reviews = reviewsCount,
             imageUrl = imageUrls.firstOrNull()?.let { resolveImageUrl(it) },
         )
@@ -173,7 +173,7 @@ class BackendShopRepository(
             description = description,
             priceRub = (discountPrice ?: price).toRubDouble(),
             stock = stock,
-            rating = rating,
+            rating = rating ?: 0.0,
             reviews = reviewsCount,
             imageUrl = imageUrls.firstOrNull()?.let { resolveImageUrl(it) },
         )
@@ -273,5 +273,5 @@ private fun ShopPaymentMethod.toBackend(): String =
     }
 
 // M8: сохраняем копейки как Double, не отбрасываем дробную часть.
-private fun String.toRubDouble(): Double =
+internal fun String.toRubDouble(): Double =
     toDoubleOrNull() ?: substringBefore('.').toDoubleOrNull() ?: 0.0

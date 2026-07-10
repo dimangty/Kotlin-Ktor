@@ -44,9 +44,16 @@ class AuthServiceImpl(
                 true
             }
             is RemoteResult.Error -> {
-                // RequestExecutor уже очистил токены при неудачном refresh;
-                // сессию восстановить невозможно.
-                false
+                // M3: различаем transient-ошибки (сеть/таймаут) и подтверждённые auth-ошибки.
+                // При NetworkError/TimeoutError токены валидны — сессию сохраняем, позволяем retry.
+                // При ServerSignError/ServerError — RequestExecutor уже очистил токены; сессию не восстановить.
+                when (response) {
+                    is RemoteResult.Error.NetworkError,
+                    is RemoteResult.Error.TimeoutError,
+                    is RemoteResult.Error.SerializationError -> true
+                    is RemoteResult.Error.ServerSignError,
+                    is RemoteResult.Error.ServerError -> false
+                }
             }
         }
     }

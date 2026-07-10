@@ -2,11 +2,11 @@ package com.example.kursovikkmp.network.api.request
 
 import com.example.kursovikkmp.network.ApiErrorWrapper
 import com.example.kursovikkmp.network.BackendSession
-import com.example.kursovikkmp.network.api.ApiHttpClient
 import com.example.kursovikkmp.network.api.ApiRoute
 import com.example.kursovikkmp.network.auth.RefreshRequest
 import com.example.kursovikkmp.network.auth.TokenResponse
 import com.example.kursovikkmp.remoteresult.RemoteResult
+import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.request.post
@@ -30,10 +30,11 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 internal class RequestExecutor(
-    private val apiHttpClient: ApiHttpClient,
+    httpClient: HttpClient,
     private val json: Json,
     private val backendSession: BackendSession,
 ) {
+    private val client = httpClient
     // M11: Mutex сериализует refresh — параллельные 401 ждут одного refresh,
     // а не запускают второй с уже использованным refresh-токеном.
     private val refreshMutex = Mutex()
@@ -76,6 +77,8 @@ internal class RequestExecutor(
             RemoteResult.Error.SerializationError
         } catch (_: IOException) {
             RemoteResult.Error.NetworkError
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
         } catch (error: Throwable) {
             RemoteResult.Error.ServerError(code = -1, message = error.message.orEmpty())
         }
@@ -104,7 +107,7 @@ internal class RequestExecutor(
         headers: Map<String, String>,
         requiresAuth: Boolean,
     ): HttpResponse =
-        apiHttpClient.client.request(path) {
+        client.request(path) {
             this.method = method
             queryParams.forEach { (key, value) -> parameter(key, value) }
             headers.forEach { (key, value) -> header(key, value) }
@@ -117,7 +120,7 @@ internal class RequestExecutor(
             }
         }
 
-    fun parseErrorMessage(rawBody: String): String {
+    internal fun parseErrorMessage(rawBody: String): String {
         if (rawBody.isBlank()) {
             return "Unknown server error"
         }
@@ -142,7 +145,7 @@ internal class RequestExecutor(
         }
 
         runCatching {
-            val response = apiHttpClient.client.post("${ApiRoute.AUTH}/refresh") {
+            val response = client.post("${ApiRoute.AUTH}/refresh") {
                 contentType(ContentType.Application.Json)
                 setBody(RefreshRequest(refreshToken))
             }
@@ -163,6 +166,9 @@ internal class RequestExecutor(
             lastRefreshMark = TimeSource.Monotonic.markNow()
             true
         }.getOrElse { e ->
+            if (e is kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            }
             // Clear tokens only on confirmed server-side auth refusal (HTTP 401 with invalid_token).
             // Network, parsing, and unexpected errors should not destroy the session.
             when (e) {

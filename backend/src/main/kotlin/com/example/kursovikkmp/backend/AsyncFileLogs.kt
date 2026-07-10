@@ -1,0 +1,143 @@
+package com.example.kursovikkmp.backend
+
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
+
+internal class AdminAuditLog(path: String?) {
+    private val path: Path? = path?.let(Path::of)
+    private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
+    private val writerThread: Thread?
+    @Volatile private var running = true
+
+    init {
+        writerThread = if (path != null) {
+            Thread({
+                while (running) {
+                    val entries = mutableListOf<String>()
+                    val head = logQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (head != null) entries.add(head) else continue
+                    logQueue.drainTo(entries, 99)
+                    flushEntries(entries)
+                }
+                val remaining = mutableListOf<String>()
+                logQueue.drainTo(remaining)
+                if (remaining.isNotEmpty()) flushEntries(remaining)
+            }, "AdminAuditLog-writer").apply { isDaemon = true; start() }
+        } else {
+            null
+        }
+    }
+
+    fun close() {
+        running = false
+        try { writerThread?.join(5000) } catch (_: InterruptedException) { }
+    }
+
+    fun write(action: String, userId: String, resourceType: String, resourceId: String, details: String? = null, traceId: String) {
+        if (path == null || writerThread == null) return
+        val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+        val entry = buildJsonObject {
+            put("time", timestamp)
+            put("action", action)
+            put("userId", userId)
+            put("resourceType", resourceType)
+            put("resourceId", resourceId)
+            if (details != null) put("details", details)
+            put("traceId", traceId)
+        }.toString() + "\n"
+        if (!logQueue.offer(entry)) {
+            System.err.println("AdminAuditLog queue full, dropping entry")
+        }
+    }
+
+    private fun flushEntries(entries: List<String>) {
+        val target = path ?: return
+        runCatching {
+            target.parent?.let { parent ->
+                if (!Files.exists(parent)) {
+                    Files.createDirectories(parent)
+                }
+            }
+            Files.writeString(
+                target,
+                entries.joinToString(""),
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.APPEND,
+            )
+        }.onFailure { error ->
+            System.err.println("Failed to write admin audit log to $target: ${error.message}")
+        }
+    }
+}
+
+internal class AccessLog(path: String?) {
+    private val path: Path? = path?.let(Path::of)
+    private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
+    private val writerThread: Thread?
+    @Volatile private var running = true
+
+    init {
+        writerThread = if (path != null) {
+            Thread({
+                while (running) {
+                    val entries = mutableListOf<String>()
+                    val head = logQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    if (head != null) entries.add(head) else continue
+                    logQueue.drainTo(entries, 99)
+                    flushEntries(entries)
+                }
+                val remaining = mutableListOf<String>()
+                logQueue.drainTo(remaining)
+                if (remaining.isNotEmpty()) flushEntries(remaining)
+            }, "AccessLog-writer").apply { isDaemon = true; start() }
+        } else {
+            null
+        }
+    }
+
+    fun close() {
+        running = false
+        try { writerThread?.join(5000) } catch (_: InterruptedException) { }
+    }
+
+    fun write(method: String, uri: String, status: Int, durationMs: Long, userAgent: String?, traceId: String? = null) {
+        if (path == null || writerThread == null) return
+        val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+        val entry = buildJsonObject {
+            put("time", timestamp)
+            put("method", method)
+            put("uri", uri)
+            put("status", status)
+            put("durationMs", durationMs)
+            put("userAgent", userAgent.orEmpty())
+            if (traceId != null) put("traceId", traceId)
+        }.toString() + "\n"
+        if (!logQueue.offer(entry)) {
+            System.err.println("AccessLog queue full, dropping entry")
+        }
+    }
+
+    private fun flushEntries(entries: List<String>) {
+        val target = path ?: return
+        runCatching {
+            target.parent?.let { parent ->
+                if (!Files.exists(parent)) {
+                    Files.createDirectories(parent)
+                }
+            }
+            Files.writeString(
+                target,
+                entries.joinToString(""),
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.APPEND,
+            )
+        }.onFailure { error ->
+            System.err.println("Failed to write access log to $target: ${error.message}")
+        }
+    }
+}

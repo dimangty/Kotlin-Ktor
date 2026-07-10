@@ -31,10 +31,13 @@ internal actual class ApiHttpClient(
         install(Logging) {
             logger = object : Logger {
                 override fun log(message: String) {
-                    println(message)
+                    android.util.Log.i("KtorClient", message)
                 }
             }
-            level = LogLevel.NONE
+            level = LogLevel.HEADERS
+            sanitizeHeader { header ->
+                header == io.ktor.http.HttpHeaders.Authorization
+            }
         }
         defaultRequest {
             url(networkSettings.serverUrl)

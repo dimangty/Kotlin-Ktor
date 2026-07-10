@@ -160,4 +160,7 @@ internal object IdempotencyKeysTable : Table("idempotency_keys") {
     val responseBody = text("response_body")
     val createdAt = timestamp("created_at")
     override val primaryKey = PrimaryKey(key, userId, endpoint)
+    init {
+        uniqueIndex("idempotency_keys_key_idx", key)
+    }
 }

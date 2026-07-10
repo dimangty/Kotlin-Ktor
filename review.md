@@ -1,157 +1,103 @@
-# ShopKMP — Code Review
+# Code Review — ShopKMP (KursovikKMP)
 
-Review of the ShopKMP project (`HomeWork/`) against the specification in the root `README.md`.
-Scope: Kotlin/Ktor backend (`backend/`), Compose Multiplatform client (`composeApp/`, `core/`, `feature/`),
-and the local infrastructure (`docker-compose.yml`, `docker/`).
+**Scope:** Kotlin Multiplatform client (`composeApp`, `core/*`, `feature/*`) + Ktor/Exposed backend (`backend/`) + infrastructure (`docker-compose.yml`, `docker/`), reviewed against the contract in the root `README.md`.
 
-> **Overall assessment.** The backend is mature and has clearly been through several review cycles: it uses
-> Argon2id hashes, JWT/Keycloak auth, transactional order/stock handling with `SAVEPOINT`, idempotency keys,
-> webhook signature verification, price snapshots, admin audit logging, rate limiting, and a documented set of
-> deviations in `docs/api-deviations.md`. The findings below are mostly robustness/consistency issues rather than
-> critical security holes. Severity is judged by user impact on the MVP scenarios listed in `README.md`.
+**Overall:** This is a strong, mature project. The backend is well-layered (services extracted from a god-object, transactional stock/order logic, `forUpdate` locking with deterministic lock ordering to avoid deadlocks, idempotency keys, DB-backed webhook dedup, HMAC webhook signatures with replay protection, rate limiting, path-traversal guards, Argon2 hashing). The client follows a clean MVVM + Clean Architecture split with encrypted token storage (EncryptedSharedPreferences on Android, Keychain on iOS). Notably, `docs/api-deviations.md` already documents almost every intentional gap vs. the README — that is excellent engineering hygiene, and findings already covered there are **not** repeated below.
 
-Because the task forbids editing `README.md`, every recommendation that would otherwise touch the contract is
-phrased as "adjust the implementation" or "record the deviation in `docs/api-deviations.md`".
+The items below are genuine issues **not** covered by the deviations log.
 
 ---
 
 ## 🔴 High
 
-### H1. `createPin` does not handle the unique-`deviceId` constraint → HTTP 500 on a core MVP flow
-**Where:** `backend/.../UserService.kt` `createPin()`; index `device_pins_device_idx` in `V5__unique_device_pin_device_id.sql` / `Tables.kt:145`.
+### H1 — `RequestExecutor.execute` swallows `CancellationException`
+**File:** `core/network/src/commonMain/.../api/request/RequestExecutor.kt:79`
 
-`createPin` checks existence with the pair `(userId, deviceId)` and then inserts:
+The final `catch (error: Throwable)` catches `kotlinx.coroutines.CancellationException` and converts it into `RemoteResult.Error.ServerError(code = -1)`. This breaks structured concurrency: when a `ViewModel`/screen scope is cancelled (navigation away, config change), the in-flight request's cancellation is turned into a normal error result instead of propagating. Downstream this can surface phantom error toasts, fire effects after the screen is gone, or leave collectors thinking the call "failed" rather than "was cancelled." Because every authenticated call flows through this method, the impact is app-wide.
 
+**Recommendation:** Re-throw cancellation before the generic catch:
 ```kotlin
-val existing = DevicePinsTable.selectAll().where {
-    (DevicePinsTable.userId eq uuidFrom(userId)) and (DevicePinsTable.deviceId eq deviceId)
-}.singleOrNull()
-if (existing != null) throw ApiException(Conflict, "PIN_ALREADY_SET", ...)
-DevicePinsTable.insert { ... }   // no 23505 handling
+} catch (e: kotlin.coroutines.cancellation.CancellationException) {
+    throw e
+} catch (error: Throwable) {
+    RemoteResult.Error.ServerError(code = -1, message = error.message.orEmpty())
+}
 ```
 
-But there are **two** unique indexes: `(userId, deviceId)` **and** `deviceId` alone. The check only covers the
-first, so the `INSERT` can still violate `device_pins_device_idx` and throw an unhandled
-`ExposedSQLException` (SQLSTATE `23505`), which the global `StatusPages` handler turns into
-`500 INTERNAL_ERROR`. This happens in two realistic cases:
+---
 
-- **Concurrency:** a mobile client double-taps "Создать PIN" (MVP scenario #3) → two requests both pass the
-  `existing == null` check → the second insert 500s instead of returning `409 PIN_ALREADY_SET`.
-- **Shared device:** user B sets a PIN on a `deviceId` for which user A already has a PIN → 500 instead of a
-  clean `409`.
+## 🟠 Medium
 
-This is inconsistent with the rest of the codebase, which carefully maps `23505` to a clean status in
-`register`, `createOrder`, `addCartItem`, and the webhook handler.
+### M1 — `createOrder` can return a 201 for an order that was rolled back
+**File:** `backend/.../OrderService.kt:146-160`
 
-**Recommendation.** Wrap the `insert` in a `try/catch (ExposedSQLException)` and, when `sqlState == "23505"`,
-throw `ApiException(Conflict, "PIN_ALREADY_SET", ...)` — mirroring the existing pattern in `OrderService.createOrder`.
-Consider dropping the redundant `(userId, deviceId)` index if `deviceId` is globally unique, so the two checks
-can't diverge.
+On an `ExposedSQLException` with SQL state `23505`, the code rolls back to the savepoint (undoing the order/items/payment inserts), re-queries the idempotency cache, and if nothing is found returns `fallbackOrderDto!!`. That DTO describes the order that was just rolled back, so the client receives `201 Created` with an order that does not exist in the database. The intended race (concurrent same-key request) resolves via the cache lookup; the fallback path only triggers on a `23505` from a *different* constraint, where returning the stale DTO is incorrect.
+
+**Recommendation:** In the fallback branch, only return when the cached row is present; otherwise re-throw the original exception (or wrap it as a `500`). Never return `fallbackOrderDto` for a rolled-back transaction.
+
+### M2 — Rate limiter fails open on Redis errors
+**File:** `backend/.../Application.kt:470-483` (`redisAllow`)
+
+`runCatching { ... }.getOrElse { true }` means any Redis error (timeout, connection drop) causes the request to be **allowed**. During a Redis blip, the documented brute-force protection on `/auth/login`, `/auth/pin/login`, etc. is silently disabled, and it doesn't fall back to the in-memory limiter that already exists in the class.
+
+**Recommendation:** On Redis failure, fall back to the in-memory bucket path instead of unconditionally allowing, or fail closed for the most sensitive endpoints (login/PIN). At minimum, log the failure so the gap is observable.
+
+### M3 — `restoreSession` cannot tell "offline" from "logged out"
+**File:** `feature/auth/auth-data/.../AuthServiceImpl.kt:32-52`
+
+Any `RemoteResult.Error` from `getSession` (including `NetworkError`/`TimeoutError`) collapses to `return false`. `RequestExecutor` correctly preserves tokens on non-401 errors, but the app still treats a transient startup network failure as "no session" and routes the user to the login screen despite valid stored tokens.
+
+**Recommendation:** Branch on the error type — for `NetworkError`/`TimeoutError`, keep the saved session and allow a retry / offline entry; only force re-login on a confirmed auth failure (`ServerSignError` / cleared tokens).
+
+### M4 — No automated tests for the shared/client modules
+**Files:** only `backend/src/test/...` (3 files); `feature/home/home-data/src/commonTest` is empty.
+
+All tests live on the backend. The MVVM layer, `MainContainerMappers`/`PresentationExtensions`, `RemoteResultMapper`, and — most importantly — `RequestExecutor`'s refresh-mutex/cooldown logic (H1, 401→refresh→retry) have zero coverage. These are exactly the areas where regressions are easy to introduce and hard to catch by hand.
+
+**Recommendation:** Add `commonTest` unit tests with a mocked Ktor `MockEngine` for `RequestExecutor` (401 retry, single-flight refresh, token clearing) and plain unit tests for the state mappers and `RemoteResultMapper`.
 
 ---
 
-## 🟡 Medium
+## 🟡 Low
 
-### M1. OpenAPI omits `ON_DELIVERY`, but the backend and the README wireframe both support it
-**Where:** `Application.kt` (`CreateOrderRequest` schema ≈ line 896) vs. `Models.kt:179/182`, `PaymentService.confirmPayment` (`ON_DELIVERY` branch), and the README "Корзина и оформление" wireframe (`Оплата: [ Карта / СБП / При получении ]`).
+### L1 — Duplicated auth/admin helpers across services
+**Files:** `backend/.../ShopStore.kt:312-333` and `backend/.../UserService.kt:325-337`
 
-The published OpenAPI restricts `CreateOrderRequest.paymentMethod` to `["CARD", "SBP"]`, yet:
-- the Kotlin `PaymentMethod` enum and the `Payment` entity include `ON_DELIVERY`,
-- `confirmPayment` has a dedicated `ON_DELIVERY` → `CAPTURED` + order `PAID` path,
-- the README checkout screen explicitly offers "При получении".
+`requireUser`, `requireConfiguredAuthBackend`, `isAdminEmail`, and `anyAdminExistsInDb` are copy-pasted in both classes. Divergence risk over time.
+**Recommendation:** Extract into a shared helper (top-level functions or a small `AuthSupport` object) and reuse.
 
-A client generated from the spec cannot offer cash-on-delivery even though the server fully supports it.
+### L2 — `Application.kt` is a 1030-line "god file"
+**File:** `backend/.../Application.kt`
 
-**Recommendation.** Add `ON_DELIVERY` to the OpenAPI `CreateOrderRequest.paymentMethod` enum in `Application.kt`
-so the spec matches the implementation and the README wireframe.
+It mixes server wiring, the rate limiter, two async file loggers, runtime AWT image generation (`MockImages`), and a ~300-line embedded OpenAPI JSON + Swagger HTML string.
+**Recommendation:** Move `openApiSpecJson`/`swaggerUiHtml` to `resources/` and serve via the classloader; split `AuthRateLimiter`, `AccessLog`/`AdminAuditLog`, and `MockImages` into their own files.
 
-### M2. iOS client base URL is hard-coded to `http://127.0.0.1:8080` and is not configurable
-**Where:** `core/network/src/iosMain/.../NetworkSettings.ios.kt`.
+### L3 — `validatePin` still accepts weak patterned PINs
+**File:** `backend/.../ShopStore.kt:552-560`
 
-Android resolves the server via `BuildConfig.SERVER_URL` (debug/release split), but iOS returns a hard-coded
-cleartext loopback URL. On a physical device `127.0.0.1` is the phone itself, so the app only works in the
-simulator, and cleartext HTTP requires an ATS exception. There is no build-time/env indirection as on Android.
+The check requires 4–6 digits, `toSet().size > 1`, and a not-in-`trivialPins` blacklist. This still accepts obvious patterns like `1212`, `1122`, `1010`, `123123`. (Note: the "not date of birth" rule is already documented as deferred in `api-deviations.md`.)
+**Recommendation:** Reject repeated 2-digit patterns and low-entropy sequences, not just an exact blacklist.
 
-**Recommendation.** Read the iOS base URL from `Info.plist` / an xcconfig (debug vs. release) the same way
-Android uses `BuildConfig`, and keep cleartext limited to local/debug builds. Document the expectation in
-`docs/api-deviations.md`.
+### L4 — Keycloak-mode profile edits are not propagated to Keycloak
+**File:** `backend/.../UserService.kt:117-141`
 
-### M3. Search/popular run on PostgreSQL FTS while the README architecture advertises OpenSearch search
-**Where:** `SearchService.kt`, `CatalogService.kt`, migrations `V11`/`V12`; README §"Product" (`через индекс OpenSearch`) and §"Архитектурное видение".
+`updateProfile` writes `fullName`/`phone` only to the local `users` table. In Keycloak mode the JWT `name`/`given_name` claims and Keycloak's own profile go stale (and a fresh user auto-provisioned from a token would pick up the old name). The app stays internally consistent because the DB is the read source, but the two stores drift.
+**Recommendation:** Either mirror name changes to Keycloak via the admin API, or explicitly document (like the other rows in `api-deviations.md`) that the local DB is the authoritative profile store.
 
-Product search and "popular" are implemented with PostgreSQL `tsvector` + `pg_trgm`, not OpenSearch; OpenSearch
-is used only for the logging pipeline. This is already called out at the top of `docs/api-deviations.md`, but the
-root README still presents OpenSearch as the search backend, so a reader of the README alone will be misled.
+### L5 — Dead logging config in the HTTP client
+**File:** `core/network/src/androidMain/.../ApiHttpClient.android.kt:31-38`
 
-**Recommendation.** Since the README can't be edited, make the deviation impossible to miss — keep/expand the
-prominent note in `docs/api-deviations.md` and add a one-line pointer in the OpenAPI `description` for
-`/products/search`. (Longer term, wiring the OpenSearch search path would close the gap for real.)
+A `Logging` plugin with a `println` logger is installed but `level = LogLevel.NONE`, so it never emits. Either wire it to a real level for debug builds (guarded so tokens aren't logged) or drop the block.
 
 ---
 
-## 🟢 Low
+## ✅ Strengths worth calling out
 
-### L1. `validatePin` doesn't reject a birth-date PIN as the README promises
-**Where:** `ShopStore.kt` `validatePin()`; README §PinService ("не дата рождения из профиля").
-
-`validatePin` enforces length (4–6), digits-only, not-all-identical, and a trivial-sequence blocklist, but there
-is no birth-date check — and the profile schema has no birth-date field to check against.
-**Recommendation.** Either drop the birth-date promise when documenting PIN rules in
-`docs/api-deviations.md`, or, if the check is wanted, add a `birthDate` field and validate against it.
-
-### L2. Two Dockerfiles can drift
-**Where:** root `Dockerfile` and `docker/backend/Dockerfile` (compose uses the latter).
-
-The header comment says the two are "identical", but nothing enforces that, so they can silently diverge.
-**Recommendation.** Keep a single Dockerfile and have the other be a symlink/`include`, or delete the unused
-root `Dockerfile`, to avoid maintaining two build definitions.
-
-### L3. OpenSearch security plugin disabled in compose
-**Where:** `docker-compose.yml` (`DISABLE_SECURITY_PLUGIN: "true"`, dashboards security disabled).
-
-Fine for a local demo, but there's no guard/label making it obvious this must never be reused as-is beyond local.
-**Recommendation.** Add a comment in `docker-compose.yml` stating the OpenSearch security plugin is disabled for
-local demo only, consistent with the existing CORS/`APP_ENV` guard style.
-
-### L4. In-memory rate limiter is per-instance
-**Where:** `Application.kt` `AuthRateLimiter` (in-memory fallback when `REDIS_URL` is unset).
-
-The Redis path is distributed and correct; the fallback bucket map is per-process, so limits are not enforced
-across replicas. Acceptable for the demo (compose provides Redis), worth noting for horizontal scaling.
-**Recommendation.** Log a warning when falling back to the in-memory limiter (mirroring the `LOCAL_JWT_SECRET`
-warning) so operators know limits are node-local.
-
-### L5. Local `TokenService` invalidates all sessions on restart
-**Where:** `Auth.kt` `TokenService` (jti stored in an in-memory map; missing jti ⇒ `TOKEN_REVOKED`).
-
-Only relevant to the non-Keycloak local mode, and already warned about via the `LOCAL_JWT_SECRET` message.
-**Recommendation.** No change needed for the demo; keep the existing warning. Just make sure the client handles
-the resulting `401` by silently redirecting to the login screen.
+- **Transactional integrity:** order creation locks product rows in a deterministic (sorted) order, validates stock, snapshots prices, and clears the cart atomically; cancel/refund paths reuse a single stock-return routine with guarded status transitions.
+- **Security posture:** Argon2 for passwords & PINs, constant-time comparisons (`MessageDigest.isEqual`), HMAC webhook signatures with timestamp window + nonce dedup, path-traversal guards on image/upload routes, per-owner authorization checks, secrets injected via `:?error` fail-fast in compose.
+- **Resilience:** background sweepers for expired orders/webhooks/idempotency keys, single-flight token refresh via `Mutex` with a cooldown, readiness probe with DB ping.
+- **Documentation discipline:** `docs/api-deviations.md` transparently logs every contract deviation with rationale — this is above the bar for a course project.
 
 ---
 
-## What already looks good (kept for balance)
-
-- **Auth & secrets:** Argon2id for passwords and PINs; JWKS-cached Keycloak JWT verification scoped to the
-  configured client; secrets sourced from env with `:?` guards in compose.
-- **Ordering integrity:** stock reservation, price snapshots (`order_items.price_snapshot`), deterministic
-  product lock ordering to avoid deadlocks, `SAVEPOINT`-based idempotency, and stock restoration on cancel/expiry.
-- **Payments:** state machine (`PENDING→AUTHORIZED→CAPTURED`, `FAILED/REFUNDED/CANCELLED`), HMAC-signed webhook
-  with replay protection (`X-Webhook-Timestamp`/`-Id`, `processed_webhooks`), admin-only refunds with audit log.
-- **File uploads:** size limit, magic-byte format detection, path-traversal guards, and per-user ownership
-  enforcement on `/uploads/users/**`.
-- **Docs & tests:** thorough `docs/api-deviations.md`, an OpenAPI/Swagger spec, and ~48 backend tests including a
-  Postgres/testcontainers integration suite and PIN-lockout coverage.
-
----
-
-## Summary
-
-| Severity | Count | Items |
-|---|---|---|
-| 🔴 High | 1 | H1 (createPin 500 on constraint) |
-| 🟡 Medium | 3 | M1 (ON_DELIVERY in OpenAPI), M2 (iOS base URL), M3 (search backend vs README) |
-| 🟢 Low | 5 | L1–L5 |
-
-The single most impactful fix is **H1** — a few lines to map the `deviceId` unique-constraint violation to
-`409 PIN_ALREADY_SET`, matching the pattern already used everywhere else in the codebase.
+*Reviewer note: `README.md` was not modified, per project constraint. All deviations already listed in `docs/api-deviations.md` were treated as accepted and intentionally excluded from the findings above.*

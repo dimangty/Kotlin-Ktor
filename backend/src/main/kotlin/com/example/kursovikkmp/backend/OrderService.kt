@@ -31,7 +31,6 @@ internal class OrderService {
             }
 
             exec("SAVEPOINT create_order")
-            var fallbackOrderDto: OrderDto? = null
             try {
                 val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.forUpdate().toList()
                 if (cartItems.isEmpty()) {
@@ -130,7 +129,6 @@ internal class OrderService {
                 }
                 CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
                 val orderDto = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
-                fallbackOrderDto = orderDto
                 if (!idempotencyKey.isNullOrBlank()) {
                     IdempotencyKeysTable.insert {
                         it[IdempotencyKeysTable.key] = idempotencyKey
@@ -155,7 +153,7 @@ internal class OrderService {
                     if (cached != null) {
                         return@transaction orderJson.decodeFromString<OrderDto>(cached[IdempotencyKeysTable.responseBody])
                     }
-                    return@transaction fallbackOrderDto!!
+                    throw e
                 }
                 throw e
             }

@@ -313,26 +313,13 @@ internal class UserService(
         }
     }
 
-    private fun isAdminEmail(email: String): Boolean {
-        return config.adminEmails.contains(email.trim().lowercase())
-    }
+    private fun isAdminEmail(email: String): Boolean = AuthSupport.isAdminEmail(config, email)
 
-    private fun anyAdminExistsInDb(): Boolean {
-        if (config.isTest) return false
-        return UsersTable.selectAll().where { UsersTable.isAdmin eq true }.any()
-    }
+    private fun anyAdminExistsInDb(): Boolean = AuthSupport.anyAdminExistsInDb(config)
 
-    private fun requireUser(userId: String): UserRecord =
-        UsersTable.selectAll().where { UsersTable.id eq uuidFrom(userId) }.singleOrNull()?.toUserRecord()
-            ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "User not found")
+    private fun requireUser(userId: String): UserRecord = AuthSupport.requireUser(userId)
 
     private fun requireConfiguredAuthBackend() {
-        if (keycloak == null && !localAuthEnabled) {
-            throw ApiException(
-                HttpStatusCode.BadGateway,
-                "KEYCLOAK_NOT_CONFIGURED",
-                "Keycloak is required unless AUTH_BACKEND=local is set",
-            )
-        }
+        AuthSupport.requireConfiguredAuthBackend(keycloak, localAuthEnabled)
     }
 }

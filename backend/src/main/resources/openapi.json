@@ -1,0 +1,309 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "ShopKMP API", "version": "1.0.0" },
+  "servers": [{ "url": "/api/v1" }],
+  "security": [{ "bearerAuth": [] }],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "traceId": { "type": "string" },
+          "details": { "type": "object", "additionalProperties": { "type": "string" } }
+        }
+      },
+      "ApiErrorResponse": {
+        "type": "object",
+        "properties": { "error": { "$ref": "#/components/schemas/ApiError" } }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": ["email", "password", "fullName", "phone"],
+        "properties": {
+          "email": { "type": "string", "format": "email" },
+          "password": { "type": "string", "minLength": 8 },
+          "fullName": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "phone": { "type": "string", "example": "+79130000000" }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string" },
+          "password": { "type": "string" }
+        }
+      },
+      "TokenResponse": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string" },
+          "accessToken": { "type": "string" },
+          "refreshToken": { "type": "string" },
+          "expiresIn": { "type": "integer" }
+        }
+      },
+      "UserDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "email": { "type": "string" },
+          "fullName": { "type": "string" },
+          "phone": { "type": "string" },
+          "avatarUrl": { "type": "string", "nullable": true },
+          "defaultAddressId": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string" }
+        }
+      },
+      "ProductSummaryDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "categoryId": { "type": "string" },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "price": { "type": "string" },
+          "discountPrice": { "type": "string", "nullable": true },
+          "stock": { "type": "integer" },
+          "rating": { "type": "number", "nullable": true },
+          "imageUrls": { "type": "array", "items": { "type": "string" } },
+          "reviewsCount": { "type": "integer" }
+        }
+      },
+      "ProductDto": {
+        "allOf": [
+          { "$ref": "#/components/schemas/ProductSummaryDto" },
+          { "type": "object", "properties": { "isActive": { "type": "boolean" } } }
+        ]
+      },
+      "OrderDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "number": { "type": "integer" },
+          "userId": { "type": "string" },
+          "status": { "type": "string", "enum": ["CREATED", "PAID", "ASSEMBLING", "DELIVERING", "COMPLETED", "CANCELLED"] },
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/OrderItemDto" } },
+          "totalAmount": { "type": "string" },
+          "deliveryAddressId": { "type": "string" },
+          "paymentId": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string" },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "OrderItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": { "type": "string" },
+          "productName": { "type": "string" },
+          "quantity": { "type": "integer" },
+          "priceSnapshot": { "type": "string" }
+        }
+      },
+      "CartDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/CartItemDto" } },
+          "totalAmount": { "type": "string" },
+          "updatedAt": { "type": "string" }
+        }
+      },
+      "CartItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": { "type": "string" },
+          "productName": { "type": "string" },
+          "quantity": { "type": "integer" },
+          "priceSnapshot": { "type": "string" },
+          "imageUrl": { "type": "string", "nullable": true },
+          "isAvailable": { "type": "boolean" }
+        }
+      },
+      "AddressDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "city": { "type": "string" },
+          "street": { "type": "string" },
+          "house": { "type": "string" },
+          "apartment": { "type": "string" },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "PaymentDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "orderId": { "type": "string" },
+          "method": { "type": "string", "enum": ["CARD", "SBP", "ON_DELIVERY"] },
+          "status": { "type": "string", "enum": ["PENDING", "AUTHORIZED", "CAPTURED", "FAILED", "REFUNDED", "CANCELLED"] },
+          "amount": { "type": "string" },
+          "transactionId": { "type": "string", "nullable": true }
+        }
+      },
+      "ReviewDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "authorName": { "type": "string" },
+          "productId": { "type": "string" },
+          "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "text": { "type": "string" },
+          "createdAt": { "type": "string" }
+        }
+      },
+      "CategoryDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "parentId": { "type": "string", "nullable": true },
+          "iconUrl": { "type": "string" },
+          "sortOrder": { "type": "integer" }
+        }
+      },
+      "CreateOrderRequest": {
+        "type": "object",
+        "required": ["deliveryAddressId", "paymentMethod"],
+        "properties": {
+          "deliveryAddressId": { "type": "string" },
+          "paymentMethod": { "type": "string", "enum": ["CARD", "SBP", "ON_DELIVERY"] },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "AddCartItemRequest": {
+        "type": "object",
+        "required": ["productId", "quantity"],
+        "properties": {
+          "productId": { "type": "string" },
+          "quantity": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "UpdateCartItemRequest": {
+        "type": "object",
+        "required": ["quantity"],
+        "properties": {
+          "quantity": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "CreateReviewRequest": {
+        "type": "object",
+        "required": ["rating", "text"],
+        "properties": {
+          "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "text": { "type": "string" }
+        }
+      },
+      "UpsertAddressRequest": {
+        "type": "object",
+        "required": ["city", "street", "house"],
+        "properties": {
+          "city": { "type": "string" },
+          "street": { "type": "string" },
+          "house": { "type": "string" },
+          "apartment": { "type": "string" },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "OrderStatusTransitionRequest": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": { "type": "string", "enum": ["PAID", "ASSEMBLING", "DELIVERING", "COMPLETED"] }
+        }
+      },
+      "PageResponse": {
+        "type": "object",
+        "properties": {
+          "items": { "type": "array", "items": {} },
+          "page": { "type": "integer" },
+          "size": { "type": "integer" },
+          "totalPages": { "type": "integer" },
+          "totalItems": { "type": "integer" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/auth/register": {
+      "post": {
+        "summary": "Register user",
+        "tags": ["Auth"],
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RegisterRequest" } } } },
+        "responses": { "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TokenResponse" } } } }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Login",
+        "tags": ["Auth"],
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginRequest" } } } },
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TokenResponse" } } } }, "401": { "description": "Unauthorized" } }
+      }
+    },
+    "/auth/refresh": { "post": { "summary": "Refresh token", "tags": ["Auth"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" } } } },
+    "/auth/logout": { "post": { "summary": "Logout", "tags": ["Auth"], "responses": { "204": { "description": "No Content" }, "401": { "description": "Unauthorized" } } } },
+    "/auth/session": { "get": { "summary": "Get session", "tags": ["Auth"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" } } } },
+    "/auth/pin": {
+      "post": { "summary": "Set PIN", "tags": ["PIN"], "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } },
+      "put": { "summary": "Change PIN", "tags": ["PIN"], "responses": { "204": { "description": "No Content" }, "401": { "description": "Unauthorized" } } },
+      "delete": { "summary": "Delete PIN", "tags": ["PIN"], "parameters": [{ "name": "deviceId", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "204": { "description": "No Content" }, "400": { "description": "Bad Request" } } }
+    },
+    "/auth/pin/login": { "post": { "summary": "Login by PIN", "tags": ["PIN"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" }, "423": { "description": "Locked" } } } },
+    "/auth/pin/devices": { "get": { "summary": "List PIN devices", "tags": ["PIN"], "responses": { "200": { "description": "OK" } } } },
+    "/auth/pin/devices/{deviceId}": { "delete": { "summary": "Delete PIN device", "tags": ["PIN"], "responses": { "204": { "description": "No Content" }, "401": { "description": "Unauthorized" } } } },
+    "/users/me": {
+      "get": { "summary": "Get profile", "tags": ["Users"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserDto" } } } }, "401": { "description": "Unauthorized" } } },
+      "put": { "summary": "Update profile", "tags": ["Users"], "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" } } }
+    },
+    "/users/me/avatar": { "put": { "summary": "Upload avatar", "tags": ["Users"], "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" }, "413": { "description": "Payload Too Large" } } } },
+    "/users/me/change-password": { "post": { "summary": "Change password", "tags": ["Users"], "responses": { "204": { "description": "No Content" }, "400": { "description": "Bad Request" } } } },
+    "/categories": { "get": { "summary": "List categories", "tags": ["Catalog"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/CategoryDto" } } } } } } } },
+    "/categories/{id}": { "get": { "summary": "Get category", "tags": ["Catalog"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" } } } },
+    "/categories/{id}/children": { "get": { "summary": "List child categories", "tags": ["Catalog"], "responses": { "200": { "description": "OK" } } } },
+    "/products": { "get": { "summary": "List products", "tags": ["Catalog"], "parameters": [{ "name": "page", "in": "query", "schema": { "type": "integer" } }, { "name": "size", "in": "query", "schema": { "type": "integer" } }, { "name": "categoryId", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } } },
+    "/products/{id}": { "get": { "summary": "Get product", "tags": ["Catalog"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" } } } },
+    "/products/search": { "get": { "summary": "Search products", "description": "Search is implemented via PostgreSQL FTS (tsvector + pg_trgm), not OpenSearch. See docs/api-deviations.md.", "tags": ["Catalog"], "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }, { "name": "categoryId", "in": "query", "schema": { "type": "string" } }, { "name": "priceMin", "in": "query", "schema": { "type": "number" } }, { "name": "priceMax", "in": "query", "schema": { "type": "number" } }], "responses": { "200": { "description": "OK" } } } },
+    "/products/popular": { "get": { "summary": "Popular products", "tags": ["Catalog"], "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer" } }], "responses": { "200": { "description": "OK" } } } },
+    "/products/{id}/reviews": { "post": { "summary": "Create review", "tags": ["Reviews"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateReviewRequest" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } } } },
+    "/products/{id}/stock": { "patch": { "summary": "Patch product stock (admin)", "tags": ["Admin"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } } },
+    "/cart": {
+      "get": { "summary": "Get cart", "tags": ["Cart"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CartDto" } } } } } },
+      "delete": { "summary": "Clear cart", "tags": ["Cart"], "responses": { "204": { "description": "No Content" } } }
+    },
+    "/cart/items": { "post": { "summary": "Add item to cart", "tags": ["Cart"], "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AddCartItemRequest" } } } }, "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } } } },
+    "/cart/items/{productId}": {
+      "patch": { "summary": "Update cart item quantity", "tags": ["Cart"], "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpdateCartItemRequest" } } } }, "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } } },
+      "delete": { "summary": "Remove item from cart", "tags": ["Cart"], "responses": { "200": { "description": "OK" } } }
+    },
+    "/orders": {
+      "post": { "summary": "Create order", "tags": ["Orders"], "parameters": [{ "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" } }], "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateOrderRequest" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } },
+      "get": { "summary": "List orders", "tags": ["Orders"], "parameters": [{ "name": "page", "in": "query", "schema": { "type": "integer" } }, { "name": "size", "in": "query", "schema": { "type": "integer" } }, { "name": "status", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } }
+    },
+    "/orders/{id}": { "get": { "summary": "Get order", "tags": ["Orders"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } } },
+    "/orders/{id}/cancel": { "post": { "summary": "Cancel order", "tags": ["Orders"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" }, "409": { "description": "Conflict" } } } },
+    "/orders/{id}/status": { "post": { "summary": "Transition order status (admin)", "tags": ["Orders"], "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OrderStatusTransitionRequest" } } } }, "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "409": { "description": "Conflict" } } } },
+    "/addresses": {
+      "get": { "summary": "List addresses", "tags": ["Addresses"], "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Create address", "tags": ["Addresses"], "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpsertAddressRequest" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } }
+    },
+    "/addresses/{id}": {
+      "put": { "summary": "Update address", "tags": ["Addresses"], "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpsertAddressRequest" } } } }, "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } },
+      "delete": { "summary": "Delete address", "tags": ["Addresses"], "responses": { "204": { "description": "No Content" }, "403": { "description": "Forbidden" } } }
+    },
+    "/reviews/{id}": { "delete": { "summary": "Delete review", "tags": ["Reviews"], "responses": { "204": { "description": "No Content" }, "403": { "description": "Forbidden" } } } },
+    "/payments/{id}": { "get": { "summary": "Get payment", "tags": ["Payments"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } } },
+    "/payments/{id}/confirm": { "post": { "summary": "Confirm payment", "tags": ["Payments"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" }, "409": { "description": "Conflict" } } } },
+    "/payments/{id}/refund": { "post": { "summary": "Refund payment", "tags": ["Payments"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" }, "409": { "description": "Conflict" } } } },
+    "/payments/webhook": { "post": { "summary": "Payment webhook", "tags": ["Payments"], "responses": { "204": { "description": "No Content" }, "409": { "description": "Conflict" } } } }
+  }
+}

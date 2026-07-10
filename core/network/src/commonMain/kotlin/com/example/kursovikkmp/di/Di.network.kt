@@ -5,6 +5,7 @@ import com.example.kursovikkmp.network.DateTimeSerializer
 import com.example.kursovikkmp.network.BackendSession
 import com.example.kursovikkmp.network.NetworkSettings
 import com.example.kursovikkmp.network.auth.AuthApi
+import com.example.kursovikkmp.network.auth.AuthApiImpl
 import com.example.kursovikkmp.network.api.request.DeleteRequest
 import com.example.kursovikkmp.network.api.request.GetRequest
 import com.example.kursovikkmp.network.api.request.PatchRequest
@@ -45,13 +46,13 @@ internal val commonModule = module {
 
     singleOf(::NetworkSettings)
     singleOf(::BackendSession)
-    singleOf(::RequestExecutor)
+    single { RequestExecutor(get<com.example.kursovikkmp.network.api.ApiHttpClient>().client, get(), get()) }
     singleOf(::GetRequest)
     singleOf(::PostRequest)
     singleOf(::PutRequest)
     singleOf(::PatchRequest)
     singleOf(::DeleteRequest)
-    singleOf(::AuthApi)
+    single<AuthApi> { AuthApiImpl(get(), get(), get(), get()) }
     singleOf(::ProfileApi)
     singleOf(::ShopApi)
 }

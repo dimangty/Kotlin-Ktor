@@ -12,6 +12,7 @@ These are intentional design decisions or trade-offs for the demo environment.
 | `DELETE /api/v1/auth/pin` | Device is determined by current session/body | Requires `?deviceId=` query parameter | Simplifies client-side device management |
 | `DELETE /api/v1/auth/pin/devices/{deviceId}` | Not in contract | Additional endpoint for deleting PIN by device path param | Convenience endpoint for device-specific PIN management |
 | `GET /auth/session` | Returns `pinEnabled` unconditionally | Returns `pinEnabled` only when `?deviceId=` is provided | `pinEnabled` is device-specific; requires device context |
+| `PUT /users/me` | Profile updates propagate to IdP (Keycloak) | `fullName`/`phone` written only to local `users` table; Keycloak JWT `name`/`given_name` claims and Keycloak profile are not updated | Local DB is the authoritative profile store (read source for all endpoints). Mirroring to Keycloak via admin API is a future improvement. Auto-provisioned users from tokens pick up the DB name, not the stale Keycloak name. |
 
 ## Cart
 
@@ -172,6 +173,7 @@ iOS resolves the server base URL from `Info.plist` key `BackendServerURL` = `$(B
 | Rule | Contract | Implementation | Reason |
 |---|---|---|---|
 | PIN must not be user's date of birth | Validated on PIN set | Not validated | User profile has no date-of-birth field; adding it requires schema, UI, and GDPR considerations beyond demo scope. Intentionally deferred. |
+| PIN must not be a simple pattern | Not specified | Rejects repeated 2-digit patterns (`1212`, `1010`), repeated block patterns (`123123`), ascending/descending sequences (`1234`, `9876`), and all-same-digit PINs (`1111`), in addition to the explicit blacklist | Prevents obvious low-entropy patterns; stricter than the original `trivialPins` blacklist alone |
 
 ## Password Policy
 
@@ -200,7 +202,7 @@ iOS resolves the server base URL from `Info.plist` key `BackendServerURL` = `$(B
 | `POST /orders` | No idempotency protection | Accepts `Idempotency-Key` header; replays return the original result | Prevents duplicate orders from client retries after timeouts |
 | `POST /cart/items` | No idempotency protection | Accepts `Idempotency-Key` header; replays return the original cart state | Prevents duplicate cart writes from client retries |
 
-Idempotency keys are persisted in the `idempotency_keys` table (Flyway V13, 24h TTL auto-cleanup). The key is scoped to `(key, user_id, endpoint)` — the same key on `/orders` and `/cart/items` does not collide.
+Idempotency keys are persisted in the `idempotency_keys` table (Flyway V13 + V15, 24h TTL auto-cleanup). The primary key remains scoped to `(key, user_id, endpoint)`, but a unique index on `key` (V15) makes the key globally unique across users and endpoints. Reusing the same `Idempotency-Key` value for a different user or endpoint will fail with HTTP 500 instead of creating a new idempotent entry.
 
 ## Avatar Access Control
 
