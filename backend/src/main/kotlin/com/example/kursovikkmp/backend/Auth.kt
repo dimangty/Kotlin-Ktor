@@ -41,6 +41,14 @@ internal class TokenService {
 
     init {
         if (System.getenv("LOCAL_JWT_SECRET")?.isNotBlank() != true) {
+            val appEnv = (System.getenv("APP_ENV") ?: "").trim().lowercase()
+            val isTest = System.getProperty("shopkmp.test") == "true"
+            if (appEnv != "local" && appEnv != "test" && !isTest && appEnv.isNotEmpty()) {
+                throw IllegalStateException(
+                    "LOCAL_JWT_SECRET must be set when APP_ENV is not local/test (current: '$appEnv'). " +
+                        "Set LOCAL_JWT_SECRET for stable local sessions."
+                )
+            }
             System.err.println("WARNING: LOCAL_JWT_SECRET is not set; using random secret. All tokens will be invalidated on restart. Set LOCAL_JWT_SECRET for stable local sessions.")
         }
         val cleanupInterval = accessTtlSeconds * 1000
@@ -217,6 +225,7 @@ internal class KeycloakAuthBackend private constructor(
             "client_id" to exchangeId,
             "requested_subject" to userId,
             "requested_token_type" to "urn:ietf:params:oauth:token-type:refresh_token",
+            "audience" to clientId,
         )
         if (!exchangeSecret.isNullOrBlank()) {
             params["client_secret"] = exchangeSecret
@@ -286,7 +295,7 @@ internal class KeycloakAuthBackend private constructor(
         return roles
     }
 
-    internal suspend fun createKeycloakUser(request: RegisterRequest, userId: String) {
+    internal suspend fun createKeycloakUser(request: RegisterRequest, userId: String): String {
         val token = adminAccessToken()
         val fullName = request.fullName.trim()
         val parts = fullName.split(" ").filter { it.isNotBlank() }
@@ -325,6 +334,27 @@ internal class KeycloakAuthBackend private constructor(
         if (response.statusCode() != 201) {
             throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", "Failed to create Keycloak user: ${response.body()}")
         }
+        val locationHeader = response.headers().firstValue("Location").orElse("")
+        val realUserId = if (locationHeader.isNotBlank()) {
+            locationHeader.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() } ?: userId
+        } else {
+            runCatching {
+                val lookupResp = httpClient.send(
+                    HttpRequest.newBuilder(
+                        URI.create("$baseUrl/admin/realms/$realm/users?username=${request.email.trim().lowercase().urlEncode()}&exact=true")
+                    ).header(HttpHeaders.Authorization, "Bearer $token").GET().build(),
+                    HttpResponse.BodyHandlers.ofString(),
+                )
+                if (lookupResp.statusCode() == 200) {
+                    val array = kcJson.decodeFromString<kotlinx.serialization.json.JsonArray>(lookupResp.body())
+                    array.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.content ?: userId
+                } else userId
+            }.getOrDefault(userId)
+        }
+        if (realUserId != userId) {
+            System.err.println("WARNING: Keycloak returned id=$realUserId instead of requested id=$userId")
+        }
+        return realUserId
     }
 
     private suspend fun userEnabled(username: String): Boolean? {

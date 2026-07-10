@@ -151,3 +151,13 @@ internal object ProcessedWebhooksTable : Table("processed_webhooks") {
     val processedAt = timestamp("processed_at")
     override val primaryKey = PrimaryKey(webhookId)
 }
+
+internal object IdempotencyKeysTable : Table("idempotency_keys") {
+    val key = varchar("key", 255)
+    val userId = uuid("user_id")
+    val endpoint = varchar("endpoint", 64)
+    val responseStatus = integer("response_status")
+    val responseBody = text("response_body")
+    val createdAt = timestamp("created_at")
+    override val primaryKey = PrimaryKey(key, userId, endpoint)
+}

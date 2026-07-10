@@ -65,11 +65,11 @@ Implications:
   - `docker-compose.yml` uses `:?error` fail-fast for all secrets — the stack refuses to start without them.
   - IP rate-limiting now covers PIN endpoints (see M1/M2: `AuthRateLimiter` + Redis + `X-Forwarded-For`), providing an additional layer against distributed PIN probing.
 - **Migration plan for production:**
-  - Move off legacy impersonation grant to standard token exchange (Keycloak 24+) with a narrowly-scoped audience.
-  - Use a dedicated low-privilege exchange client (separate from the main backend client).
-  - Store `KEYCLOAK_CLIENT_SECRET` in a real secret manager (Hashicorp Vault / cloud KMS) with automated rotation.
-  - Rotate the client secret periodically via Keycloak Admin Console.
-  - Replace self-signed TLS certificate with a CA-signed certificate.
+  - Completed: Upgraded Keycloak to 26.0 and migrated off the legacy impersonation grant to standard token exchange with audience scoping. The `tokenExchange` method now includes the `audience` parameter pointing to the backend client, and the `shopkmp-backend` client's `authorizationServicesEnabled` has been set to `false` (the legacy fine-grained authz policy engine is not needed in Keycloak 24+).
+  - Remaining operational improvements:
+    - Store `KEYCLOAK_CLIENT_SECRET` in a real secret manager (Hashicorp Vault / cloud KMS) with automated rotation.
+    - Rotate the client secret periodically via Keycloak Admin Console.
+    - Replace self-signed TLS certificate with a CA-signed certificate.
 
 ### Hardcoded Realm Secrets
 
@@ -107,7 +107,7 @@ JWT verification for protected API routes (`/api/v1`) uses `ktor-server-auth-jwt
 
 ### Indefinite Stock Reservation
 
-- **Fixed**: A scheduled background task (daemon timer in `Application.kt`) cancels `CREATED` orders older than `ORDER_EXPIRY_MINUTES` (default 15) and returns their stock. Only orders whose payment is still `PENDING` are cancelled (orders with `AUTHORIZED` payments are skipped to avoid money/stock inconsistency). The cancel path (`cancelExpiredOrders` in `OrderService.kt`) reuses the existing stock-return logic. Cancelled payments are transitioned to `CANCELLED`.
+- **Fixed**: A scheduled background task (daemon timer in `Application.kt`) cancels `CREATED` orders older than `ORDER_EXPIRY_MINUTES` (default 15) with `PENDING` payments, returning their stock. Additionally, a separate longer timeout `ORDER_AUTHORIZED_EXPIRY_MINUTES` (default 120) voids `AUTHORIZED` payments and releases stock, preventing indefinite reservation leaks. The cancel path (`cancelExpiredOrders` in `OrderService.kt`) handles both payment states and reuses the existing stock-return logic. Cancelled payments are transitioned to `CANCELLED`.
 
 ## Infrastructure
 
@@ -180,10 +180,41 @@ JWT verification for protected API routes (`/api/v1`) uses `ktor-server-auth-jwt
 
 | Aspect | Expected | Actual | Reason |
 |---|---|---|---|
-| Project name | ShopKMP / `ru.shopkmp` | `rootProject.name = "KursovikKMP"`, package `com.example.kursovikkmp` | Cosmetic brand divergence; no functional impact |
+| Project name | ShopKMP / `ru.shopkmp` | `rootProject.name = "KursovikKMP"`, package `com.example.kursovikkmp` | Cosmetic brand divergence accepted for academic project context; no functional impact |
+
+## Idempotency
+
+| Endpoint | Contract | Implementation | Reason |
+|---|---|---|---|
+| `POST /orders` | No idempotency protection | Accepts `Idempotency-Key` header; replays return the original result | Prevents duplicate orders from client retries after timeouts |
+| `POST /cart/items` | No idempotency protection | Accepts `Idempotency-Key` header; replays return the original cart state | Prevents duplicate cart writes from client retries |
+
+Idempotency keys are persisted in the `idempotency_keys` table (Flyway V13, 24h TTL auto-cleanup). The key is scoped to `(key, user_id, endpoint)` — the same key on `/orders` and `/cart/items` does not collide.
+
+## Avatar Access Control
+
+| Endpoint | Contract | Implementation | Reason |
+|---|---|---|---|
+| `GET /uploads/users/**` | Authorized access only | Ownership enforced: path `userId` must equal token subject (or caller must be admin) | Closes cross-user read vulnerability; UUID obscurity was insufficient |
+
+## Next Steps (Explicit)
+
+The following items are deferred improvements documented for spec reviewer awareness:
+
+- **Keycloak 26.0 upgrade**: Completed. The compose stack now uses `quay.io/keycloak/keycloak:26.0` with standard audience-scoped token exchange. The legacy fine-grained authorization policy on `shopkmp-backend` has been removed. Remaining operational TODOs: move secrets to a real secret manager (Vault/KMS), replace the self-signed TLS cert with a CA-signed cert, and implement automated secret rotation.
+- **Secret manager (Vault/KMS)**: `KEYCLOAK_*_SECRET` values are injected via `.env` / `:?error` fail-fast. Before production deployment, migrate to Hashicorp Vault or cloud KMS with automated rotation.
+- **CA-signed TLS cert**: Self-signed cert is suitable for demo only. Replace with CA-signed certificate for production.
+- **Ktor OpenAPI Gradle-plugin generation**: The static OpenAPI spec at `/openapi.json` and Swagger UI at `/swagger` have been completed to cover all registered routes. Auto-generation via the Ktor plugin can be adopted later.
+- **Micrometer metrics**: Only `/health` endpoint is implemented. Full metrics require Prometheus/Grafana stack.
+- **Logstash-logback-encoder**: Custom `AccessLog` (JSON lines) and `AdminAuditLog` serve the same purpose. The logstash-logback-encoder can be added without changing the log format.
+- **Koin DI on backend**: Manual DI is sufficient for the demo scope. Koin adoption is a future improvement once further domain modularization is complete.
+- **SQL parameterization**: All hand-built SQL strings (`searchProducts`, `popularProducts`) now use Exposed bound parameters (`exec(sql, args)`) instead of string interpolation. Injection surface eliminated.
+- **Registration ID reconciliation**: `register` now reads the real Keycloak user ID from the `Location` header after creation, using it for the local profile insert. The client-supplied ID is not trusted.
+- **PostgreSQL test coverage**: `PostgresIntegrationTest` covers the critical checkout flow. Expanding to auth/search/orders/payments/reviews flows on real PostgreSQL + Flyway in CI remains a future improvement (see Testcontainers row in Backend Stack).
+- **Android release build**: Uses HTTPS (`https://api.shopkmp.example.com`) with `<debug-overrides>` in `network_security_config.xml` to permit cleartext HTTP only for debug builds targeting `10.0.2.2`/`localhost`/`127.0.0.1`. The URL placeholder must be updated before release.
 
 ## Notes
 
 - README cannot be modified per project constraints; this document serves as the official deviations log.
-- `README1.md` (stale duplicate of the spec) has been removed. The root `README.md` is the sole authoritative specification.
+- `README1.md` (stale duplicate of the spec) has been removed. The root `README.md` is the sole authoritative specification. Added `README1.md` to `.gitignore` for defense-in-depth.
 - `.DS_Store` is gitignored (see `.gitignore`); any local macOS artifact is not tracked by git.

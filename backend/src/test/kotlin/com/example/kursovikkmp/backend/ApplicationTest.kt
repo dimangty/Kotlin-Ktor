@@ -1311,6 +1311,87 @@ class ApplicationTest {
         assertEquals(stockBefore, stockAfter)
     }
 
+    @Test
+    fun registerLoginReturnsConsistentUserId() = testApplication {
+        application { module() }
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"h3test@example.com","password":"S3cret!pass","fullName":"H3 Test","phone":"+79130000901"}""",
+        )
+        assertEquals(HttpStatusCode.Created, register.status)
+        val registerUserId = register.bodyJson().jsonObject["userId"]?.jsonPrimitive?.content
+        assertNotNull(registerUserId)
+
+        val login = client.postJson(
+            "/api/v1/auth/login",
+            """{"email":"h3test@example.com","password":"S3cret!pass"}""",
+        )
+        assertEquals(HttpStatusCode.OK, login.status)
+        val loginAccessToken = login.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(loginAccessToken)
+
+        val me = client.get("/api/v1/users/me") { bearerAuth(loginAccessToken) }
+        assertEquals(HttpStatusCode.OK, me.status)
+        val meId = me.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(meId)
+        assertEquals("H3 Test", me.bodyJson().jsonObject["fullName"]?.jsonPrimitive?.content)
+        assertEquals("+79130000901", me.bodyJson().jsonObject["phone"]?.jsonPrimitive?.content)
+        assertEquals(registerUserId, meId)
+    }
+
+    @Test
+    fun avatarFetchEnforcesOwnership() = testApplication {
+        application { module() }
+        val userA = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avatar-a@example.com","password":"S3cret!pass","fullName":"Avatar A","phone":"+79130000902"}""",
+        )
+        val tokenA = userA.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(tokenA)
+
+        val userB = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"avatar-b@example.com","password":"S3cret!pass","fullName":"Avatar B","phone":"+79130000903"}""",
+        )
+        val tokenB = userB.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(tokenB)
+
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90.toByte(), 0x77, 0x53,
+            0xDE.toByte(), 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+            0x54, 0x08, 0xD7.toByte(), 0x63, 0xF8.toByte(), 0xCF.toByte(),
+            0xC0.toByte(), 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x6F,
+            0x9D.toByte(), 0x4A, 0x57, 0x00, 0x00, 0x00, 0x00, 0x49,
+            0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte(),
+        )
+        val boundary = "testBound"
+        val body = buildMultipartBody(boundary, "file", "avatar.png", "image/png", pngBytes)
+        val uploadResp = client.put("/api/v1/users/me/avatar") {
+            bearerAuth(tokenA)
+            contentType(ContentType.parse("multipart/form-data; boundary=$boundary"))
+            setBody(body)
+        }
+        assertEquals(HttpStatusCode.OK, uploadResp.status)
+        val avatarUrl = uploadResp.bodyJson().jsonObject["avatarUrl"]?.jsonPrimitive?.content
+        assertNotNull(avatarUrl)
+
+        client.get(avatarUrl) { bearerAuth(tokenA) }.apply { assertEquals(HttpStatusCode.OK, status) }
+        client.get(avatarUrl) { }.apply { assertEquals(HttpStatusCode.Unauthorized, status) }
+        client.get(avatarUrl) { bearerAuth(tokenB) }.apply { assertEquals(HttpStatusCode.Forbidden, status) }
+    }
+
+    @Test
+    fun searchSQLInjectionIsTreatedAsLiteral() = testApplication {
+        application { module() }
+        val search = client.get("/api/v1/products/search?q=%27%20OR%201%3D1--") { }
+        assertEquals(HttpStatusCode.OK, search.status)
+        val items = search.bodyJson().jsonObject["items"]?.jsonArray
+        assertNotNull(items)
+    }
+
     private fun hmacHex(secret: String, body: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))

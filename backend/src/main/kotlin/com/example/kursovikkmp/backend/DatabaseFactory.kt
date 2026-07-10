@@ -91,6 +91,7 @@ internal object DatabaseFactory {
             UsersTable, CategoriesTable, ProductsTable, ProductImagesTable,
             CartItemsTable, AddressesTable, OrdersTable, OrderItemsTable,
             PaymentsTable, ReviewsTable, DevicePinsTable, ProcessedWebhooksTable,
+            IdempotencyKeysTable,
         )
         exec("CREATE SEQUENCE IF NOT EXISTS order_number_seq START WITH 1042")
     }

@@ -85,7 +85,7 @@ services:
       - shopkmp-network
 
   keycloak:
-    image: quay.io/keycloak/keycloak:23.0
+    image: quay.io/keycloak/keycloak:26.0
     container_name: shopkmp-keycloak
     entrypoint: ["/bin/bash", "/opt/keycloak/bin/entrypoint.sh"]
     ports:

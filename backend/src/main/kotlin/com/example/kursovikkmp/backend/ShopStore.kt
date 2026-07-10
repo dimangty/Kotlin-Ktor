@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.coalesce
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
 import org.jetbrains.exposed.sql.transactions.transaction
 
 // ShopStore — слой доступа к данным через Exposed (PostgreSQL).
@@ -24,6 +25,7 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
     private val sessions = TokenService()
     private val orderService = OrderService()
     private val paymentService = PaymentService(orderService)
+    private val cartService = CartService()
     @Volatile private var categoryTreeCache: Pair<Instant, Map<String, Set<String>>>? = null
     private val categoryTreeTtlSeconds = 300L
     private val categoryTreeLock = Any()
@@ -42,12 +44,12 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
         }
         val kc = keycloak
         if (kc != null) {
-            val userId = uuid()
-            kc.createKeycloakUser(request, userId)
+            val clientUserId = uuid()
+            val realUserId = kc.createKeycloakUser(request, clientUserId)
             try {
                 transaction {
                     UsersTable.insert {
-                        it[UsersTable.id] = uuidFrom(userId)
+                        it[UsersTable.id] = uuidFrom(realUserId)
                         it[UsersTable.email] = email
                         it[UsersTable.passwordHash] = ""
                         it[UsersTable.fullName] = request.fullName.trim()
@@ -59,18 +61,18 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
                     }
                 }
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
-                runCatching { kc.deleteKeycloakUser(userId) }
+                runCatching { kc.deleteKeycloakUser(realUserId) }
                 throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
             } catch (e: Exception) {
-                runCatching { kc.deleteKeycloakUser(userId) }
+                runCatching { kc.deleteKeycloakUser(realUserId) }
                 throw e
             }
             try {
-                kc.login(LoginRequest(request.email, request.password), userId)
+                kc.login(LoginRequest(request.email, request.password), realUserId)
             } catch (e: Exception) {
-                runCatching { kc.deleteKeycloakUser(userId) }
+                runCatching { kc.deleteKeycloakUser(realUserId) }
                 transaction {
-                    UsersTable.deleteWhere { UsersTable.id eq uuidFrom(userId) }
+                    UsersTable.deleteWhere { UsersTable.id eq uuidFrom(realUserId) }
                 }
                 throw e
             }
@@ -473,15 +475,16 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
             }
             if (normalized.isNotBlank()) {
                 val escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                val safeQuery = normalized.replace("\\", "\\\\").replace("'", "''")
                 val tsRankIds = runCatching {
                     exec("""
                         SELECT p.id FROM products p
                         WHERE p.is_active = TRUE
-                          AND p.search_vector @@ websearch_to_tsquery('russian', '$safeQuery')
-                        ORDER BY ts_rank(p.search_vector, websearch_to_tsquery('russian', '$safeQuery')) DESC
+                          AND p.search_vector @@ websearch_to_tsquery('russian', ?)
+                        ORDER BY ts_rank(p.search_vector, websearch_to_tsquery('russian', ?)) DESC
                         LIMIT 200
-                    """.trimIndent()) { rs: java.sql.ResultSet ->
+                    """.trimIndent(),
+                        args = listOf(VarCharColumnType() to normalized, VarCharColumnType() to normalized),
+                    ) { rs: java.sql.ResultSet ->
                         val ids = mutableListOf<java.util.UUID>()
                         while (rs.next()) ids.add(rs.getObject(1) as java.util.UUID)
                         ids
@@ -516,7 +519,8 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
         transaction {
             val limitSafe = limit.coerceIn(1, 50)
             val thirtyDaysAgo = Instant.now().minusSeconds(30L * 86400L)
-            val tsLiteral = thirtyDaysAgo.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+                            val tsLiteral = thirtyDaysAgo.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
+            // Timestamp is computed server-side (not user input); LIMIT is user-controlled and bound
             val productIds = exec("""
                 SELECT p.id FROM products p
                 LEFT JOIN (
@@ -529,8 +533,10 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
                 ) s ON p.id = s.product_id
                 WHERE p.is_active = TRUE
                 ORDER BY COALESCE(total_qty * 1000000 + CAST(p.sold_last_30_days AS BIGINT), CAST(p.sold_last_30_days AS BIGINT)) DESC
-                LIMIT $limitSafe
-            """.trimIndent()) { rs ->
+                LIMIT ?
+            """.trimIndent(),
+                args = listOf(IntegerColumnType() to limitSafe),
+            ) { rs ->
                 val ids = mutableListOf<java.util.UUID>()
                 while (rs.next()) ids.add(rs.getObject(1) as java.util.UUID)
                 ids
@@ -560,115 +566,21 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
         }
     }
 
-    suspend fun getCart(userId: String): CartDto = withContext(Dispatchers.IO) { buildCart(userId) }
+    suspend fun getCart(userId: String): CartDto = cartService.getCart(userId)
 
-    suspend fun addCartItem(userId: String, request: AddCartItemRequest): CartDto = withContext(Dispatchers.IO) {
-        if (request.quantity <= 0) {
-            throw ApiException(HttpStatusCode.BadRequest, "INVALID_QUANTITY", "Quantity must be positive")
-        }
-        transaction {
-            val product = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(request.productId) }.forUpdate().singleOrNull()
-                ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-            if (!product[ProductsTable.isActive]) {
-                throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
-            }
-            val existing = CartItemsTable.selectAll().where {
-                (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
-            }.singleOrNull()
-            val nextQuantity = (existing?.get(CartItemsTable.quantity) ?: 0) + request.quantity
-            if (nextQuantity > product[ProductsTable.stock]) {
-                throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
-            }
-            if (existing != null) {
-                CartItemsTable.update({
-                    (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
-                }) {
-                    it[CartItemsTable.quantity] = nextQuantity
-                    it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
-                }
-            } else {
-                try {
-                    CartItemsTable.insert {
-                        it[CartItemsTable.userId] = uuidFrom(userId)
-                        it[CartItemsTable.productId] = uuidFrom(request.productId)
-                        it[CartItemsTable.quantity] = nextQuantity
-                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
-                    }
-                } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
-                    val currentRow = CartItemsTable.selectAll().where {
-                        (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
-                    }.single()
-                    val mergedQuantity = currentRow[CartItemsTable.quantity] + request.quantity
-                    if (mergedQuantity > product[ProductsTable.stock]) {
-                        throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
-                    }
-                    CartItemsTable.update({
-                        (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
-                    }) {
-                        it[CartItemsTable.quantity] = mergedQuantity
-                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
-                    }
-                }
-            }
-        }
-        buildCart(userId)
-    }
+    suspend fun addCartItem(userId: String, request: AddCartItemRequest, idempotencyKey: String? = null): CartDto =
+        cartService.addCartItem(userId, request, idempotencyKey)
 
-    suspend fun updateCartItem(userId: String, productId: String, request: UpdateCartItemRequest): CartDto = withContext(Dispatchers.IO) {
-        transaction {
-            val product = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.forUpdate().singleOrNull()
-                ?: throw ApiException(HttpStatusCode.NotFound, "PRODUCT_NOT_FOUND", "Product not found")
-            if (request.quantity <= 0) {
-                CartItemsTable.deleteWhere {
-                    (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
-                }
-            } else {
-                if (!product[ProductsTable.isActive]) {
-                    throw ApiException(HttpStatusCode.BadRequest, "PRODUCT_INACTIVE", "Product is not available")
-                }
-                if (request.quantity > product[ProductsTable.stock]) {
-                    throw ApiException(HttpStatusCode.Conflict, "OUT_OF_STOCK", "Requested quantity exceeds stock")
-                }
-                val existing = CartItemsTable.selectAll().where {
-                    (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
-                }.singleOrNull()
-                if (existing != null) {
-                    CartItemsTable.update({
-                        (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
-                    }) {
-                        it[CartItemsTable.quantity] = request.quantity
-                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
-                    }
-                } else {
-                    CartItemsTable.insert {
-                        it[CartItemsTable.userId] = uuidFrom(userId)
-                        it[CartItemsTable.productId] = uuidFrom(productId)
-                        it[CartItemsTable.quantity] = request.quantity
-                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
-                    }
-                }
-            }
-        }
-        buildCart(userId)
-    }
+    suspend fun updateCartItem(userId: String, productId: String, request: UpdateCartItemRequest): CartDto =
+        cartService.updateCartItem(userId, productId, request)
 
-    suspend fun removeCartItem(userId: String, productId: String): CartDto = withContext(Dispatchers.IO) {
-        transaction {
-            CartItemsTable.deleteWhere {
-                (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
-            }
-        }
-        buildCart(userId)
-    }
+    suspend fun removeCartItem(userId: String, productId: String): CartDto =
+        cartService.removeCartItem(userId, productId)
 
-    suspend fun clearCart(userId: String) = withContext(Dispatchers.IO) {
-        transaction {
-            CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
-        }
-    }
+    suspend fun clearCart(userId: String) = cartService.clearCart(userId)
 
-    suspend fun createOrder(userId: String, request: CreateOrderRequest): OrderDto =
-        orderService.createOrder(userId, request)
+    suspend fun createOrder(userId: String, request: CreateOrderRequest, idempotencyKey: String? = null): OrderDto =
+        orderService.createOrder(userId, request, idempotencyKey)
 
     suspend fun listOrders(userId: String, page: Int, size: Int, status: String?): PageResponse<OrderDto> =
         orderService.listOrders(userId, page, size, status)
@@ -682,8 +594,8 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
     suspend fun transitionOrderStatus(orderId: String, newStatus: OrderStatus): OrderDto =
         orderService.transitionOrderStatus(orderId, newStatus)
 
-    suspend fun cancelExpiredOrders(olderThanMinutes: Int): Int =
-        orderService.cancelExpiredOrders(olderThanMinutes)
+    suspend fun cancelExpiredOrders(pendingOlderThanMinutes: Int, authorizedOlderThanMinutes: Int): Int =
+        orderService.cancelExpiredOrders(pendingOlderThanMinutes, authorizedOlderThanMinutes)
 
     suspend fun getAddresses(userId: String): List<AddressDto> = withContext(Dispatchers.IO) {
         transaction {
@@ -797,6 +709,15 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
 
     suspend fun cleanupExpiredWebhooks(olderThanSeconds: Long): Int =
         paymentService.cleanupExpiredWebhooks(olderThanSeconds)
+
+    suspend fun cleanupExpiredIdempotencyKeys(olderThanSeconds: Long): Int = withContext(Dispatchers.IO) {
+        transaction {
+            val cutoff = Instant.now().minusSeconds(olderThanSeconds)
+            val expired = IdempotencyKeysTable.selectAll().where { IdempotencyKeysTable.createdAt less cutoff }.count()
+            IdempotencyKeysTable.deleteWhere { IdempotencyKeysTable.createdAt less cutoff }
+            expired.toInt()
+        }
+    }
 
     suspend fun getReviews(productId: String, page: Int, size: Int): PageResponse<ReviewDto> = withContext(Dispatchers.IO) {
         transaction {
@@ -920,42 +841,6 @@ internal class ShopStore(private val keycloak: KeycloakAuthBackend? = KeycloakAu
             }
         }
         return result
-    }
-
-    private fun buildCart(userId: String): CartDto {
-        return transaction {
-            val cartRows = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.toList()
-            val productIds = cartRows.map { it[CartItemsTable.productId] }
-            val productsById = ProductsTable.selectAll()
-                .where { ProductsTable.id inList productIds }
-                .associateBy { it[ProductsTable.id] }
-            val imagesByProduct = ProductImagesTable.selectAll()
-                .where { ProductImagesTable.productId inList productIds }
-                .orderBy(ProductImagesTable.sortOrder to SortOrder.ASC)
-                .groupBy { it[ProductImagesTable.productId] }
-                .mapValues { (_, rows) -> rows.map { productImageUrl(it[ProductImagesTable.url]) } }
-            val items = cartRows.map { row ->
-                val productId = row[CartItemsTable.productId]
-                val product = productsById[productId]
-                if (product != null && product[ProductsTable.isActive]) {
-                    val name = product[ProductsTable.name]
-                    val storedSnapshot = row[CartItemsTable.priceSnapshot]
-                    val salePrice = storedSnapshot
-                        ?: (product[ProductsTable.discountPrice] ?: product[ProductsTable.price])
-                    CartItemDto(productId.toString(), name, row[CartItemsTable.quantity], salePrice, imagesByProduct[productId]?.firstOrNull())
-                } else {
-                    val name = product?.let { it[ProductsTable.name] } ?: productId.toString()
-                    val storedSnapshot = row[CartItemsTable.priceSnapshot]
-                    val price = storedSnapshot
-                        ?: product?.let { p -> p[ProductsTable.discountPrice] ?: p[ProductsTable.price] }
-                        ?: BigDecimal.ZERO
-                    CartItemDto(productId.toString(), name, row[CartItemsTable.quantity], price,
-                        product?.let { imagesByProduct[productId]?.firstOrNull() }, isAvailable = false)
-                }
-            }
-            val total = items.filter { it.isAvailable }.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
-            CartDto(id = userId, userId = userId, items = items, totalAmount = total, updatedAt = now())
-        }
     }
 
     private fun recalculateRating(productId: String) {

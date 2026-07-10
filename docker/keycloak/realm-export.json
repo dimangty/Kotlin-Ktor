@@ -16,43 +16,9 @@
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": true,
       "serviceAccountsEnabled": true,
-      "authorizationServicesEnabled": true,
+      "authorizationServicesEnabled": false,
       "redirectUris": [],
-      "webOrigins": [],
-      "authorizationSettings": {
-        "resources": [
-          {
-            "name": "token-exchange-resource",
-            "type": "urn:shopkmp:resources:token-exchange",
-            "uris": ["/*"]
-          }
-        ],
-        "policies": [
-          {
-            "name": "token-exchange-policy",
-            "type": "role",
-            "logic": "POSITIVE",
-            "decisionStrategy": "UNANIMOUS",
-            "config": {
-              "roles": "[{\"id\":\"token-exchange\",\"required\":true}]"
-            }
-          },
-          {
-            "name": "service-account-policy",
-            "type": "role",
-            "logic": "POSITIVE",
-            "decisionStrategy": "UNANIMOUS",
-            "config": {
-              "roles": "[{\"id\":\"token-exchange\",\"required\":false}]"
-            }
-          }
-        ],
-        "scopes": [
-          {
-            "name": "token-exchange"
-          }
-        ]
-      }
+      "webOrigins": []
     },
     {
       "clientId": "shopkmp-pin-exchange",

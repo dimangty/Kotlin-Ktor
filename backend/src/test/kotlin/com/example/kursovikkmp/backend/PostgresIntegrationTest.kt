@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.backend
 
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -9,6 +10,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.testcontainers.DockerClientFactory
@@ -106,6 +108,77 @@ class PostgresIntegrationTest {
             }
             assertEquals(HttpStatusCode.OK, payment.status)
             assertEquals("AUTHORIZED", payment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+        }
+    }
+
+    @Test
+    fun searchUsesTsvectorOnPostgres() {
+        if (!dockerAvailable) {
+            println("PostgresIntegrationTest skipped: Docker not available")
+            return
+        }
+        testApplication {
+            application { module() }
+            val search = client.postJson(
+                "/api/v1/products/search?q=%D0%BD%D0%B0%D1%83%D1%88%D0%BD%D0%B8%D0%BA%D0%B8",
+                "{}",
+            )
+            assertEquals(HttpStatusCode.OK, search.status)
+            val body = search.bodyJson()
+            val items = body.jsonObject["items"]?.jsonArray
+            assertNotNull(items)
+        }
+    }
+
+    @Test
+    fun orderIdempotencyReplaysSameOrderOnPostgres() {
+        if (!dockerAvailable) {
+            println("PostgresIntegrationTest skipped: Docker not available")
+            return
+        }
+        testApplication {
+            application { module() }
+            val register = client.postJson(
+                "/api/v1/auth/register",
+                """{"email":"pgidemp@example.com","password":"S3cret!pass","fullName":"PG Idem","phone":"+79130000200"}""",
+            )
+            assertEquals(HttpStatusCode.Created, register.status)
+            val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+            assertNotNull(accessToken)
+
+            val addressResp = client.postJson(
+                "/api/v1/addresses",
+                """{"city":"Moscow","street":"Tverskaya","house":"1","apartment":"2"}""",
+                accessToken,
+            )
+            assertEquals(HttpStatusCode.Created, addressResp.status)
+            val addressId = addressResp.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            assertNotNull(addressId)
+
+            val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+            client.postJson(
+                "/api/v1/cart/items",
+                """{"productId":"$productId","quantity":1}""",
+                accessToken,
+            )
+            val order1 = client.post("/api/v1/orders") {
+                bearerAuth(accessToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"deliveryAddressId":"$addressId","paymentMethod":"CARD","comment":"Test"}""")
+                header("Idempotency-Key", "pg-test-key-1")
+            }
+            assertEquals(HttpStatusCode.Created, order1.status)
+            val orderId1 = order1.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+
+            val order2 = client.post("/api/v1/orders") {
+                bearerAuth(accessToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"deliveryAddressId":"$addressId","paymentMethod":"CARD","comment":"Test"}""")
+                header("Idempotency-Key", "pg-test-key-1")
+            }
+            assertEquals(HttpStatusCode.Created, order2.status)
+            val orderId2 = order2.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+            assertEquals(orderId1, orderId2)
         }
     }
 

@@ -226,7 +226,8 @@ internal fun Route.cartRoutes(store: ShopStore) {
         }
         post("/items") {
             val user = call.requireUser(store)
-            call.respond(store.addCartItem(user.id, call.receive()))
+            val idempotencyKey = call.request.headers["Idempotency-Key"]
+            call.respond(store.addCartItem(user.id, call.receive(), idempotencyKey))
         }
         patch("/items/{productId}") {
             val user = call.requireUser(store)
@@ -248,7 +249,8 @@ internal fun Route.orderRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
     route("/orders") {
         post {
             val user = call.requireUser(store)
-            call.respondWithStatus(HttpStatusCode.Created, store.createOrder(user.id, call.receive()))
+            val idempotencyKey = call.request.headers["Idempotency-Key"]
+            call.respondWithStatus(HttpStatusCode.Created, store.createOrder(user.id, call.receive(), idempotencyKey))
         }
         get {
             val user = call.requireUser(store)

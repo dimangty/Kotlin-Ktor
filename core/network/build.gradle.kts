@@ -45,4 +45,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     defaultConfig { minSdk = libs.versions.android.minSdk.get().toInt() }
+    buildFeatures { buildConfig = true }
+    buildTypes {
+        debug {
+            buildConfigField("String", "SERVER_URL", "\"http://10.0.2.2:8080\"")
+        }
+        release {
+            buildConfigField("String", "SERVER_URL", "\"https://api.shopkmp.example.com\"")
+        }
+    }
 }

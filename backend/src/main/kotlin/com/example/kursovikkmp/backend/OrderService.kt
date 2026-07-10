@@ -6,14 +6,29 @@ import java.time.Instant
 import kotlin.math.ceil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.coalesce
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.transactions.transaction
 
+private val orderJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+
 internal class OrderService {
-    suspend fun createOrder(userId: String, request: CreateOrderRequest): OrderDto = withContext(Dispatchers.IO) {
+    suspend fun createOrder(userId: String, request: CreateOrderRequest, idempotencyKey: String? = null): OrderDto = withContext(Dispatchers.IO) {
         transaction {
+            if (!idempotencyKey.isNullOrBlank()) {
+                val cached = IdempotencyKeysTable.selectAll().where {
+                    (IdempotencyKeysTable.key eq idempotencyKey) and
+                        (IdempotencyKeysTable.userId eq uuidFrom(userId)) and
+                        (IdempotencyKeysTable.endpoint eq "POST /orders")
+                }.forUpdate().singleOrNull()
+                if (cached != null) {
+                    return@transaction orderJson.decodeFromString<OrderDto>(cached[IdempotencyKeysTable.responseBody])
+                }
+            }
+
             val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.forUpdate().toList()
             if (cartItems.isEmpty()) {
                 throw ApiException(HttpStatusCode.BadRequest, "CART_IS_EMPTY", "Cart is empty")
@@ -110,7 +125,18 @@ internal class OrderService {
                 it[OrdersTable.paymentId] = uuidFrom(paymentId)
             }
             CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
-            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+            val orderDto = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+            if (!idempotencyKey.isNullOrBlank()) {
+                IdempotencyKeysTable.insert {
+                    it[IdempotencyKeysTable.key] = idempotencyKey
+                    it[IdempotencyKeysTable.userId] = uuidFrom(userId)
+                    it[IdempotencyKeysTable.endpoint] = "POST /orders"
+                    it[IdempotencyKeysTable.responseStatus] = 201
+                    it[IdempotencyKeysTable.responseBody] = orderJson.encodeToString(orderDto)
+                    it[IdempotencyKeysTable.createdAt] = nowInstant()
+                }
+            }
+            orderDto
         }
     }
 
@@ -203,19 +229,20 @@ internal class OrderService {
         }
     }
 
-    suspend fun cancelExpiredOrders(olderThanMinutes: Int): Int = withContext(Dispatchers.IO) {
+    suspend fun cancelExpiredOrders(pendingOlderThanMinutes: Int, authorizedOlderThanMinutes: Int): Int = withContext(Dispatchers.IO) {
+        var cancelled = 0
         transaction {
-            val cutoff = Instant.now().minusSeconds(olderThanMinutes * 60L)
-            val expiredRows = (OrdersTable innerJoin PaymentsTable)
+            val pendingCutoff = Instant.now().minusSeconds(pendingOlderThanMinutes * 60L)
+            val pendingExpired = (OrdersTable innerJoin PaymentsTable)
                 .selectAll()
                 .where {
                     (OrdersTable.status eq OrderStatus.CREATED.name) and
-                        (OrdersTable.createdAt less cutoff) and
+                        (OrdersTable.createdAt less pendingCutoff) and
                         (PaymentsTable.status eq PaymentStatus.PENDING.name)
                 }
                 .forUpdate()
                 .toList()
-            expiredRows.forEach { row ->
+            pendingExpired.forEach { row ->
                 val orderId = row[OrdersTable.id]
                 OrdersTable.update({ OrdersTable.id eq orderId }) {
                     it[OrdersTable.status] = OrderStatus.CANCELLED.name
@@ -226,9 +253,34 @@ internal class OrderService {
                         it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
                     }
                 }
+                cancelled++
             }
-            expiredRows.size
+
+            val authorizedCutoff = Instant.now().minusSeconds(authorizedOlderThanMinutes * 60L)
+            val authorizedExpired = (OrdersTable innerJoin PaymentsTable)
+                .selectAll()
+                .where {
+                    (OrdersTable.status eq OrderStatus.CREATED.name) and
+                        (OrdersTable.createdAt less authorizedCutoff) and
+                        (PaymentsTable.status eq PaymentStatus.AUTHORIZED.name)
+                }
+                .forUpdate()
+                .toList()
+            authorizedExpired.forEach { row ->
+                val orderId = row[OrdersTable.id]
+                OrdersTable.update({ OrdersTable.id eq orderId }) {
+                    it[OrdersTable.status] = OrderStatus.CANCELLED.name
+                }
+                returnOrderStock(orderId.toString())
+                row[OrdersTable.paymentId]?.let { paymentId ->
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
+                    }
+                }
+                cancelled++
+            }
         }
+        cancelled
     }
 
     fun returnOrderStock(orderId: String) {

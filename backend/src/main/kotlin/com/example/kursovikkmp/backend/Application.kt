@@ -81,10 +81,11 @@ fun Application.module() {
 
     val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val orderExpiryMinutes = System.getenv("ORDER_EXPIRY_MINUTES")?.toIntOrNull() ?: 15
+    val orderAuthorizedExpiryMinutes = System.getenv("ORDER_AUTHORIZED_EXPIRY_MINUTES")?.toIntOrNull() ?: 120
     val expiryIntervalMs = 60_000L
     backgroundScope.launch {
         while (isActive) {
-            runCatching { store.cancelExpiredOrders(orderExpiryMinutes) }
+            runCatching { store.cancelExpiredOrders(orderExpiryMinutes, orderAuthorizedExpiryMinutes) }
                 .onFailure { System.err.println("Expired order cleanup failed: ${it.message}") }
             delay(expiryIntervalMs)
         }
@@ -100,18 +101,38 @@ fun Application.module() {
         }
     }
 
+    val idempotencyCleanupIntervalMs = 3600_000L
+    val idempotencyTtlSeconds = 86400L
+    backgroundScope.launch {
+        while (isActive) {
+            runCatching { store.cleanupExpiredIdempotencyKeys(idempotencyTtlSeconds) }
+                .onFailure { System.err.println("Idempotency key cleanup failed: ${it.message}") }
+            delay(idempotencyCleanupIntervalMs)
+        }
+    }
+
     install(CallLogging)
     install(ContentNegotiation) {
         json(appJson)
     }
     // CORS configuration: CORS_ALLOW_ALL=true + Authorization header is opt-in.
     // Must never be enabled in production — any origin with credentials is insecure.
+    // Refused unless APP_ENV is local or test.
     install(CORS) {
+        val appEnv = (System.getenv("APP_ENV") ?: System.getProperty("app.env") ?: "").trim().lowercase()
         val corsAllowAll = System.getenv("CORS_ALLOW_ALL")?.equals("true", ignoreCase = true) == true
+            || System.getProperty("cors.allow.all") == "true"
         val allowedOrigins = System.getenv("ALLOWED_ORIGINS")?.takeIf { it.isNotBlank() }
+            ?: System.getProperty("allowed.origins")?.takeIf { it.isNotBlank() }
         if (corsAllowAll) {
-            anyHost()
-        } else if (allowedOrigins != null) {
+            if (appEnv != "local" && appEnv != "test") {
+                System.err.println("ERROR: CORS_ALLOW_ALL=true is only permitted when APP_ENV=local|test (current: '$appEnv'). Refusing to enable anyHost().")
+            } else {
+                System.err.println("WARNING: CORS anyHost() enabled (APP_ENV=$appEnv). Not for production use.")
+                anyHost()
+            }
+        }
+        if (allowedOrigins != null && !corsAllowAll) {
             allowedOrigins.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { allowHost(it) }
         }
         allowHeader(HttpHeaders.Authorization)
@@ -217,11 +238,16 @@ fun Application.module() {
                         call.respond(HttpStatusCode.Unauthorized)
                         return@get
                     }
-                runCatching { store.userByAccessToken(token) }.getOrNull()
+                val user = runCatching { store.userByAccessToken(token) }.getOrNull()
                     ?: run {
                         call.respond(HttpStatusCode.Unauthorized)
                         return@get
                     }
+                val pathUserId = requestPath.removePrefix("users/").substringBefore('/')
+                if (pathUserId != user.id && !user.isAdmin) {
+                    call.respond(HttpStatusCode.Forbidden)
+                    return@get
+                }
             }
             call.respondFile(file.toFile())
         }
@@ -739,6 +765,77 @@ private val openApiSpecJson = """
           "sortOrder": { "type": "integer" }
         }
       },
+      "CartDto": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "items": { "type": "array", "items": { "${'\$'}ref": "#/components/schemas/CartItemDto" } },
+          "totalAmount": { "type": "string" },
+          "updatedAt": { "type": "string" }
+        }
+      },
+      "CartItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": { "type": "string" },
+          "productName": { "type": "string" },
+          "quantity": { "type": "integer" },
+          "priceSnapshot": { "type": "string" },
+          "imageUrl": { "type": "string", "nullable": true },
+          "isAvailable": { "type": "boolean" }
+        }
+      },
+      "CreateOrderRequest": {
+        "type": "object",
+        "required": ["deliveryAddressId", "paymentMethod"],
+        "properties": {
+          "deliveryAddressId": { "type": "string" },
+          "paymentMethod": { "type": "string", "enum": ["CARD", "SBP"] },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "AddCartItemRequest": {
+        "type": "object",
+        "required": ["productId", "quantity"],
+        "properties": {
+          "productId": { "type": "string" },
+          "quantity": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "UpdateCartItemRequest": {
+        "type": "object",
+        "required": ["quantity"],
+        "properties": {
+          "quantity": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "CreateReviewRequest": {
+        "type": "object",
+        "required": ["rating", "text"],
+        "properties": {
+          "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "text": { "type": "string" }
+        }
+      },
+      "UpsertAddressRequest": {
+        "type": "object",
+        "required": ["city", "street", "house"],
+        "properties": {
+          "city": { "type": "string" },
+          "street": { "type": "string" },
+          "house": { "type": "string" },
+          "apartment": { "type": "string" },
+          "comment": { "type": "string", "nullable": true }
+        }
+      },
+      "OrderStatusTransitionRequest": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": { "type": "string", "enum": ["PAID", "ASSEMBLING", "DELIVERING", "COMPLETED"] }
+        }
+      },
       "PageResponse": {
         "type": "object",
         "properties": {
@@ -771,9 +868,14 @@ private val openApiSpecJson = """
     "/auth/refresh": { "post": { "summary": "Refresh token", "tags": ["Auth"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" } } } },
     "/auth/logout": { "post": { "summary": "Logout", "tags": ["Auth"], "responses": { "204": { "description": "No Content" }, "401": { "description": "Unauthorized" } } } },
     "/auth/session": { "get": { "summary": "Get session", "tags": ["Auth"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" } } } },
-    "/auth/pin": { "post": { "summary": "Set PIN", "tags": ["PIN"], "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } } },
+    "/auth/pin": {
+      "post": { "summary": "Set PIN", "tags": ["PIN"], "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } },
+      "put": { "summary": "Change PIN", "tags": ["PIN"], "responses": { "204": { "description": "No Content" }, "401": { "description": "Unauthorized" } } },
+      "delete": { "summary": "Delete PIN", "tags": ["PIN"], "parameters": [{ "name": "deviceId", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "204": { "description": "No Content" }, "400": { "description": "Bad Request" } } }
+    },
     "/auth/pin/login": { "post": { "summary": "Login by PIN", "tags": ["PIN"], "responses": { "200": { "description": "OK" }, "401": { "description": "Unauthorized" }, "423": { "description": "Locked" } } } },
     "/auth/pin/devices": { "get": { "summary": "List PIN devices", "tags": ["PIN"], "responses": { "200": { "description": "OK" } } } },
+    "/auth/pin/devices/{deviceId}": { "delete": { "summary": "Delete PIN device", "tags": ["PIN"], "responses": { "204": { "description": "No Content" }, "401": { "description": "Unauthorized" } } } },
     "/users/me": {
       "get": { "summary": "Get profile", "tags": ["Users"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/UserDto" } } } }, "401": { "description": "Unauthorized" } } },
       "put": { "summary": "Update profile", "tags": ["Users"], "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" } } }
@@ -781,20 +883,42 @@ private val openApiSpecJson = """
     "/users/me/avatar": { "put": { "summary": "Upload avatar", "tags": ["Users"], "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" }, "413": { "description": "Payload Too Large" } } } },
     "/users/me/change-password": { "post": { "summary": "Change password", "tags": ["Users"], "responses": { "204": { "description": "No Content" }, "400": { "description": "Bad Request" } } } },
     "/categories": { "get": { "summary": "List categories", "tags": ["Catalog"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "${'\$'}ref": "#/components/schemas/CategoryDto" } } } } } } } },
-    "/products": { "get": { "summary": "List products", "tags": ["Catalog"], "parameters": [{ "name": "page", "in": "query", "schema": { "type": "integer" } }, { "name": "size", "in": "query", "schema": { "type": "integer" } }], "responses": { "200": { "description": "OK" } } } },
-    "/products/search": { "get": { "summary": "Search products", "tags": ["Catalog"], "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } } },
+    "/categories/{id}": { "get": { "summary": "Get category", "tags": ["Catalog"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" } } } },
+    "/categories/{id}/children": { "get": { "summary": "List child categories", "tags": ["Catalog"], "responses": { "200": { "description": "OK" } } } },
+    "/products": { "get": { "summary": "List products", "tags": ["Catalog"], "parameters": [{ "name": "page", "in": "query", "schema": { "type": "integer" } }, { "name": "size", "in": "query", "schema": { "type": "integer" } }, { "name": "categoryId", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } } },
+    "/products/{id}": { "get": { "summary": "Get product", "tags": ["Catalog"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" } } } },
+    "/products/search": { "get": { "summary": "Search products", "tags": ["Catalog"], "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }, { "name": "categoryId", "in": "query", "schema": { "type": "string" } }, { "name": "priceMin", "in": "query", "schema": { "type": "number" } }, { "name": "priceMax", "in": "query", "schema": { "type": "number" } }], "responses": { "200": { "description": "OK" } } } },
     "/products/popular": { "get": { "summary": "Popular products", "tags": ["Catalog"], "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer" } }], "responses": { "200": { "description": "OK" } } } },
-    "/cart": { "get": { "summary": "Get cart", "tags": ["Cart"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/CartDto" } } } } } } },
-    "/orders": {
-      "post": { "summary": "Create order", "tags": ["Orders"], "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } },
-      "get": { "summary": "List orders", "tags": ["Orders"], "responses": { "200": { "description": "OK" } } }
+    "/products/{id}/reviews": { "post": { "summary": "Create review", "tags": ["Reviews"], "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/CreateReviewRequest" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } } } },
+    "/products/{id}/stock": { "patch": { "summary": "Patch product stock (admin)", "tags": ["Admin"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } } },
+    "/cart": {
+      "get": { "summary": "Get cart", "tags": ["Cart"], "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/CartDto" } } } } } },
+      "delete": { "summary": "Clear cart", "tags": ["Cart"], "responses": { "204": { "description": "No Content" } } }
     },
-    "/orders/{id}/status": { "post": { "summary": "Transition order status (admin)", "tags": ["Orders"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "409": { "description": "Conflict" } } } },
+    "/cart/items": { "post": { "summary": "Add item to cart", "tags": ["Cart"], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/AddCartItemRequest" } } } }, "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } } } },
+    "/cart/items/{productId}": {
+      "patch": { "summary": "Update cart item quantity", "tags": ["Cart"], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/UpdateCartItemRequest" } } } }, "responses": { "200": { "description": "OK" }, "400": { "description": "Bad Request" }, "409": { "description": "Conflict" } } },
+      "delete": { "summary": "Remove item from cart", "tags": ["Cart"], "responses": { "200": { "description": "OK" } } }
+    },
+    "/orders": {
+      "post": { "summary": "Create order", "tags": ["Orders"], "parameters": [{ "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" } }], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/CreateOrderRequest" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } },
+      "get": { "summary": "List orders", "tags": ["Orders"], "parameters": [{ "name": "page", "in": "query", "schema": { "type": "integer" } }, { "name": "size", "in": "query", "schema": { "type": "integer" } }, { "name": "status", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "OK" } } }
+    },
+    "/orders/{id}": { "get": { "summary": "Get order", "tags": ["Orders"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } } },
+    "/orders/{id}/cancel": { "post": { "summary": "Cancel order", "tags": ["Orders"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" }, "409": { "description": "Conflict" } } } },
+    "/orders/{id}/status": { "post": { "summary": "Transition order status (admin)", "tags": ["Orders"], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/OrderStatusTransitionRequest" } } } }, "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "409": { "description": "Conflict" } } } },
     "/addresses": {
       "get": { "summary": "List addresses", "tags": ["Addresses"], "responses": { "200": { "description": "OK" } } },
-      "post": { "summary": "Create address", "tags": ["Addresses"], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/AddressDto" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } }
+      "post": { "summary": "Create address", "tags": ["Addresses"], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/UpsertAddressRequest" } } } }, "responses": { "201": { "description": "Created" }, "400": { "description": "Bad Request" } } }
+    },
+    "/addresses/{id}": {
+      "put": { "summary": "Update address", "tags": ["Addresses"], "requestBody": { "content": { "application/json": { "schema": { "${'\$'}ref": "#/components/schemas/UpsertAddressRequest" } } } }, "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } },
+      "delete": { "summary": "Delete address", "tags": ["Addresses"], "responses": { "204": { "description": "No Content" }, "403": { "description": "Forbidden" } } }
     },
     "/reviews/{id}": { "delete": { "summary": "Delete review", "tags": ["Reviews"], "responses": { "204": { "description": "No Content" }, "403": { "description": "Forbidden" } } } },
+    "/payments/{id}": { "get": { "summary": "Get payment", "tags": ["Payments"], "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" }, "404": { "description": "Not Found" } } } },
+    "/payments/{id}/confirm": { "post": { "summary": "Confirm payment", "tags": ["Payments"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" }, "409": { "description": "Conflict" } } } },
+    "/payments/{id}/refund": { "post": { "summary": "Refund payment", "tags": ["Payments"], "responses": { "200": { "description": "OK" }, "404": { "description": "Not Found" }, "409": { "description": "Conflict" } } } },
     "/payments/webhook": { "post": { "summary": "Payment webhook", "tags": ["Payments"], "responses": { "204": { "description": "No Content" }, "409": { "description": "Conflict" } } } }
   }
 }
