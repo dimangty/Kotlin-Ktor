@@ -9,7 +9,10 @@ import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.coalesce
 import org.jetbrains.exposed.sql.transactions.transaction
 
-internal class SearchService(private val catalogService: CatalogService) {
+internal class SearchService(
+    private val catalogService: CatalogService,
+    private val openSearch: OpenSearchClient = OpenSearchClient(),
+) {
     suspend fun searchProducts(
         q: String,
         categoryId: String?,
@@ -19,10 +22,55 @@ internal class SearchService(private val catalogService: CatalogService) {
         size: Int,
     ): PageResponse<ProductSummaryDto> = withContext(Dispatchers.IO) {
         val normalized = q.trim().lowercase()
+
+        val osIds: List<java.util.UUID>? = if (normalized.isNotBlank()) {
+            val raw = openSearch.search(normalized, 0, 200)
+                ?.mapNotNull { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
+            if (raw.isNullOrEmpty()) {
+                System.err.println("WARN: OpenSearch returned no results for query '$normalized', falling back to PostgreSQL FTS")
+                null
+            } else raw
+        } else null
+
         transaction {
             val categoryFilter = categoryId?.let { catalogService.categoryWithDescendants(it) }
             val safePage = page.coerceAtLeast(0)
             val safeSize = size.coerceIn(1, 100)
+
+            if (osIds != null && osIds.isNotEmpty()) {
+                val osUuidSet = osIds.toSet()
+                var base = ProductsTable.selectAll().where {
+                    ProductsTable.isActive eq true
+                }
+                if (categoryFilter != null) {
+                    val categoryUuids = categoryFilter.map { uuidFrom(it) }
+                    base = base.andWhere { ProductsTable.categoryId inList categoryUuids }
+                }
+                base = base.andWhere { ProductsTable.id inList osUuidSet }
+                if (priceMin != null) {
+                    base = base.andWhere { coalesce(ProductsTable.discountPrice, ProductsTable.price) greaterEq priceMin }
+                }
+                if (priceMax != null) {
+                    base = base.andWhere { coalesce(ProductsTable.discountPrice, ProductsTable.price) lessEq priceMax }
+                }
+                val filteredIds = base.map { it[ProductsTable.id] }
+                val filteredSet = filteredIds.toSet()
+                val orderedIds = osIds.filter { it in filteredSet }
+                val totalItems = orderedIds.size
+                val pageIds = orderedIds.drop(safePage * safeSize).take(safeSize)
+                val pageRows = if (pageIds.isNotEmpty()) {
+                    ProductsTable.selectAll().where { ProductsTable.id inList pageIds }.toList()
+                } else emptyList()
+                val pageRecords = pageRows.toProductRecords()
+                val rankOrder = mutableMapOf<java.util.UUID, Int>()
+                for (i in orderedIds.indices) {
+                    rankOrder[orderedIds[i]] = i
+                }
+                val items = pageRecords.sortedBy { rankOrder[java.util.UUID.fromString(it.id)] ?: Int.MAX_VALUE }.map { it.toSummaryDto() }
+                val totalPages = if (totalItems == 0) 0 else ceil(totalItems.toDouble() / safeSize).toInt()
+                return@transaction PageResponse(items, safePage, safeSize, totalPages, totalItems)
+            }
+
             var base = ProductsTable.selectAll().where { ProductsTable.isActive eq true }
             if (categoryFilter != null) {
                 val categoryUuids = categoryFilter.map { uuidFrom(it) }

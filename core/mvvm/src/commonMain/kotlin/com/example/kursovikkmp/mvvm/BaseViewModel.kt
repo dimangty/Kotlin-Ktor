@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.jetbrains.compose.resources.StringResource
 import org.koin.mp.KoinPlatform.getKoin
 
@@ -55,6 +57,8 @@ abstract class BaseViewModel<
     private var isScreenDataInitialized = false
     protected open val isRootScreen = false
 
+    private val stateMutex = Mutex()
+
     private val _stateFlow =
         MutableStateFlow<ScreenState<TState>>(ScreenState(state = initialState))
     val stateFlow get() = _stateFlow.asStateFlow()
@@ -62,23 +66,25 @@ abstract class BaseViewModel<
     protected val state: TState get() = stateFlow.value.state
 
     protected fun updateState(transform: TState.() -> TState) {
-        _stateFlow.update { stateFlow.value.copy(state = transform.invoke(state)) }
+        _stateFlow.update { it.copy(state = transform.invoke(it.state)) }
     }
 
     protected fun updateStateSuspend(transform: suspend TState.() -> TState) {
         viewModelScope.launch {
-            _stateFlow.update { stateFlow.value.copy(state = transform.invoke(state)) }
+            stateMutex.withLock {
+                _stateFlow.update { it.copy(state = transform.invoke(it.state)) }
+            }
         }
     }
 
     init {
         lceStateManager.lceState.onEach { lceState ->
-            _stateFlow.update { stateFlow.value.copy(lceState = lceState) }
+            _stateFlow.update { it.copy(lceState = lceState) }
         }.launchIn(viewModelScope)
 
         topBarStateManager.topBarState.onEach { topBarState ->
             _stateFlow.update {
-                stateFlow.value.copy(topBarState = topBarState)
+                it.copy(topBarState = topBarState)
             }
         }.launchIn(viewModelScope)
 
@@ -123,7 +129,7 @@ abstract class BaseViewModel<
     }
 
     private suspend fun initScreenStringsInternal() {
-        _stateFlow.update { stateFlow.value.copy(state = initScreenStrings().invoke(state)) }
+        _stateFlow.update { it.copy(state = initScreenStrings().invoke(it.state)) }
     }
 
     protected fun forceLoadScreenData() {

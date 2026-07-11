@@ -36,6 +36,7 @@ import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -81,14 +82,27 @@ fun Application.module() {
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
     val adminAuditLog = AdminAuditLog(System.getenv("ADMIN_AUDIT_LOG_PATH"))
 
+    val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     environment.monitor.subscribe(ApplicationStopping) {
+        backgroundScope.cancel()
         accessLog.close()
         adminAuditLog.close()
     }
-
-    val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val orderExpiryMinutes = System.getenv("ORDER_EXPIRY_MINUTES")?.toIntOrNull() ?: 15
     val orderAuthorizedExpiryMinutes = System.getenv("ORDER_AUTHORIZED_EXPIRY_MINUTES")?.toIntOrNull() ?: 120
+
+    backgroundScope.launch {
+        runCatching {
+            val client = OpenSearchClient.instance
+            client.ensureIndex()
+            if (client.isIndexEmpty() == true) {
+                store.bulkIndexProductsToOpenSearch()
+            }
+        }.onFailure {
+            System.err.println("WARN: OpenSearch initialization failed: ${it.message}")
+        }
+    }
     backgroundScope.launch {
         while (isActive) {
             runCatching { store.cancelExpiredOrders(orderExpiryMinutes, orderAuthorizedExpiryMinutes) }

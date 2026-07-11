@@ -36,11 +36,11 @@ class BackendSession(
     fun markPinConfigured(deviceName: String) {
         appSettings.putString(KEY_PIN_CONFIGURED, "true")
         appSettings.putString(KEY_DEVICE_NAME, deviceName)
-        appSettings.putString(KEY_DEVICE_LAST_USED, "just_now")
+        appSettings.putString(KEY_DEVICE_LAST_USED, currentIsoTimestamp())
     }
 
     fun markPinUsed() {
-        appSettings.putString(KEY_DEVICE_LAST_USED, "just_now")
+        appSettings.putString(KEY_DEVICE_LAST_USED, currentIsoTimestamp())
     }
 
     fun clearPin() {
@@ -59,7 +59,7 @@ class BackendSession(
         appSettings.getString(KEY_DEVICE_NAME, DEFAULT_DEVICE_NAME)
 
     fun currentDeviceLastUsed(): String =
-        appSettings.getString(KEY_DEVICE_LAST_USED, "today")
+        appSettings.getString(KEY_DEVICE_LAST_USED, currentIsoTimestamp())
 
     private companion object {
         const val KEY_USER_ID = "backend_user_id"
@@ -82,3 +82,5 @@ private fun Char.isHexDigit(): Boolean =
     this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
 internal expect fun randomUuid(): String
+
+internal expect fun currentIsoTimestamp(): String

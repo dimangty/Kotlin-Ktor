@@ -216,6 +216,30 @@ internal fun Route.productProtectedRoutes(store: ShopStore, adminAuditLog: Admin
             call.respondWithStatus(HttpStatusCode.Created, store.createReview(user.id, call.requiredPath("id"), call.receive()))
         }
     }
+    route("/admin/products") {
+        post {
+            val admin = call.requireAdmin(store)
+            val request = call.receive<CreateProductRequest>()
+            val result = store.createProduct(request)
+            adminAuditLog.write("CREATE_PRODUCT", admin.id, "product", result.id, null, call.traceId())
+            call.respondWithStatus(HttpStatusCode.Created, result)
+        }
+        put("/{id}") {
+            val admin = call.requireAdmin(store)
+            val productId = call.requiredPath("id")
+            val request = call.receive<UpdateProductRequest>()
+            val result = store.updateProduct(productId, request)
+            adminAuditLog.write("UPDATE_PRODUCT", admin.id, "product", productId, null, call.traceId())
+            call.respond(result)
+        }
+        delete("/{id}") {
+            val admin = call.requireAdmin(store)
+            val productId = call.requiredPath("id")
+            store.deleteProduct(productId)
+            adminAuditLog.write("DELETE_PRODUCT", admin.id, "product", productId, null, call.traceId())
+            call.respondWithStatus(HttpStatusCode.NoContent)
+        }
+    }
 }
 
 internal fun Route.cartRoutes(store: ShopStore) {
@@ -396,15 +420,13 @@ internal fun extractRolesFromJWTPrincipal(principal: JWTPrincipal): Set<String> 
         @Suppress("UNCHECKED_CAST")
         (realmAccess["roles"] as? List<String>)?.forEach { roles.add(it) }
     }
+    val clientId = System.getenv("KEYCLOAK_CLIENT_ID") ?: "shopkmp-backend"
     val resourceAccess = principal.payload.getClaim("resource_access").asMap()
     if (resourceAccess != null) {
-        resourceAccess.values.forEach { client ->
-            @Suppress("UNCHECKED_CAST")
-            (client as? Map<String, Any>)?.get("roles")?.let { r ->
-                @Suppress("UNCHECKED_CAST")
-                (r as? List<String>)?.forEach { roles.add(it) }
-            }
-        }
+        @Suppress("UNCHECKED_CAST")
+        val ownClient = resourceAccess[clientId] as? Map<String, Any>
+        @Suppress("UNCHECKED_CAST")
+        (ownClient?.get("roles") as? List<String>)?.forEach { roles.add(it) }
     }
     return roles
 }

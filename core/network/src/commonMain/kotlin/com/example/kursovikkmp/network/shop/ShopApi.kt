@@ -16,21 +16,39 @@ class ShopApi internal constructor(
     suspend fun getCategories(): RemoteResult<List<CategoryDto>> =
         getRequest.get(path = ApiRoute.CATEGORIES)
 
-    suspend fun getProducts(categoryId: String? = null): RemoteResult<PageResponse<ProductSummaryDto>> =
+    suspend fun getProducts(
+        categoryId: String? = null,
+        page: Int = 0,
+        size: Int = 20,
+        sort: String? = null,
+    ): RemoteResult<PageResponse<ProductSummaryDto>> =
         getRequest.get(
             path = ApiRoute.PRODUCTS,
-            queryParams = categoryId?.let { mapOf("categoryId" to it) }.orEmpty(),
+            queryParams = buildMap {
+                categoryId?.let { put("categoryId", it) }
+                put("page", page.toString())
+                put("size", size.toString())
+                sort?.let { put("sort", it) }
+            },
         )
 
     suspend fun searchProducts(
         query: String,
         categoryId: String? = null,
+        priceMin: String? = null,
+        priceMax: String? = null,
+        page: Int = 0,
+        size: Int = 20,
     ): RemoteResult<PageResponse<ProductSummaryDto>> =
         getRequest.get(
             path = "${ApiRoute.PRODUCTS}/search",
             queryParams = buildMap {
                 put("q", query)
                 categoryId?.let { put("categoryId", it) }
+                priceMin?.let { put("priceMin", it) }
+                priceMax?.let { put("priceMax", it) }
+                put("page", page.toString())
+                put("size", size.toString())
             },
         )
 
@@ -46,8 +64,20 @@ class ShopApi internal constructor(
     suspend fun getCart(): RemoteResult<CartDto> =
         getRequest.get(path = ApiRoute.CART, requiresAuth = true)
 
-    suspend fun getOrders(): RemoteResult<PageResponse<OrderDto>> =
-        getRequest.get(path = ApiRoute.ORDERS, requiresAuth = true)
+    suspend fun getOrders(
+        page: Int = 0,
+        size: Int = 20,
+        status: String? = null,
+    ): RemoteResult<PageResponse<OrderDto>> =
+        getRequest.get(
+            path = ApiRoute.ORDERS,
+            requiresAuth = true,
+            queryParams = buildMap {
+                put("page", page.toString())
+                put("size", size.toString())
+                status?.let { put("status", it) }
+            },
+        )
 
     suspend fun getAddresses(): RemoteResult<List<AddressDto>> =
         getRequest.get(path = ApiRoute.ADDRESSES, requiresAuth = true)

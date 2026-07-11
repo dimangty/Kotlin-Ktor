@@ -1,9 +1,17 @@
 package com.example.kursovikkmp.main.container
 
+import com.example.kursovikkmp.home.domain.ShopProduct
+import com.example.kursovikkmp.home.domain.ShopRepository
 import com.example.kursovikkmp.mvvm.BaseViewModel
 
-class CatalogViewModel : BaseViewModel<CatalogUiEvent, CatalogState>(CatalogState()) {
+class CatalogViewModel(
+    private val shopRepository: ShopRepository,
+) : BaseViewModel<CatalogUiEvent, CatalogState>(CatalogState()) {
     private var onContainerUiEvent: (MainContainerUiEvent) -> Unit = {}
+
+    suspend fun loadCatalogData(query: String, category: String?, page: Int): Pair<List<ShopProduct>, Int>? {
+        return shopRepository.getProducts(query = query, category = category, page = page)
+    }
 
     fun bind(
         containerState: MainContainerState,

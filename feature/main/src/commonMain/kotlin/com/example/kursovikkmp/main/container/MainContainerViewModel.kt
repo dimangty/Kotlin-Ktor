@@ -1,12 +1,18 @@
 package com.example.kursovikkmp.main.container
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import com.example.kursovikkmp.auth.domain.AuthPinDevice
 import com.example.kursovikkmp.auth.domain.AuthService
+import com.example.kursovikkmp.home.domain.CheckoutUseCase
+import com.example.kursovikkmp.home.domain.ShopCheckoutResult
 import com.example.kursovikkmp.home.domain.ShopOrder
 import com.example.kursovikkmp.home.domain.ShopOrderStatus
 import com.example.kursovikkmp.home.domain.ShopPaymentMethod
 import com.example.kursovikkmp.home.domain.ShopProduct
 import com.example.kursovikkmp.home.domain.ShopRepository
 import com.example.kursovikkmp.mvvm.BaseViewModel
+import com.example.kursovikkmp.profile.domain.CustomerProfile
 import com.example.kursovikkmp.profile.domain.ProfileRepository
 import com.example.kursovikkmp.uikit.component.button.defaultbutton.EpsButtonState
 import com.example.kursovikkmp.uikit.component.button.defaultbutton.EpsButtonType
@@ -17,17 +23,84 @@ import com.example.kursovikkmp.uikit.component.imageplaceholder.EpsImagePlacehol
 import com.example.kursovikkmp.uikit.component.navigationbar.EpsNavigationItemState
 import com.example.kursovikkmp.uikit.component.quantity.EpsQuantityStepperState
 import com.example.kursovikkmp.uikit.component.textfield.defaulttextfield.EpsTextFieldState
+import androidx.lifecycle.viewModelScope
 import com.example.kursovikkmp.uikit.component.topbar.EpsTopBarState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 class MainContainerViewModel(
     private val authService: AuthService,
     private val shopRepository: ShopRepository,
+    private val checkoutUseCase: CheckoutUseCase,
     private val profileRepository: ProfileRepository,
+    private val cartViewModel: CartViewModel,
+    private val catalogViewModel: CatalogViewModel,
+    private val homeViewModel: HomeViewModel,
 ) :
     BaseViewModel<MainContainerUiEvent, MainContainerState>(MainContainerState()) {
 
+    private var cachedCategories: List<String> = emptyList()
+    private var cachedProfile: CustomerProfile? = null
+    private var cachedDevices: List<AuthPinDevice> = emptyList()
+    private var cachedOrders: List<ShopOrder> = emptyList()
+    private var cachedOrdersTotalPages: Int = 0
+
+    private val searchQueryFlow = MutableStateFlow("")
+
     init {
-        updateStateSuspend { buildState(this) }
+        updateStateSuspend {
+            refreshStableData()
+            loadHomeData(this)
+        }
+
+        viewModelScope.launch {
+            searchQueryFlow
+                .debounce(400)
+                .distinctUntilChanged()
+                .drop(1)
+                .collectLatest { query ->
+                    val newState = loadCatalogData(state.copy(catalogQuery = query, catalogPage = 0))
+                    updateState { newState }
+                }
+        }
+    }
+
+    private suspend fun refreshStableData() {
+        cachedCategories = shopRepository.getCategories() ?: emptyList()
+        cachedProfile = profileRepository.getProfile()
+        cachedDevices = authService.getPinDevices()
+        val ordersResult = shopRepository.getOrders(page = 0)
+        if (ordersResult != null) {
+            cachedOrders = ordersResult.first
+            cachedOrdersTotalPages = ordersResult.second
+        } else {
+            cachedOrders = emptyList()
+            cachedOrdersTotalPages = 0
+        }
+    }
+
+    private suspend fun refreshProfile() {
+        cachedProfile = profileRepository.getProfile()
+    }
+
+    private suspend fun refreshDevices() {
+        cachedDevices = authService.getPinDevices()
+    }
+
+    private suspend fun refreshOrders() {
+        val ordersResult = shopRepository.getOrders(page = 0)
+        if (ordersResult != null) {
+            cachedOrders = ordersResult.first
+            cachedOrdersTotalPages = ordersResult.second
+        } else {
+            cachedOrders = emptyList()
+            cachedOrdersTotalPages = 0
+        }
     }
 
     override fun initTopBarState(): suspend EpsTopBarState.() -> EpsTopBarState = {
@@ -37,112 +110,250 @@ class MainContainerViewModel(
     override fun processUiEvent(event: MainContainerUiEvent) {
         when (event) {
             is MainContainerUiEvent.OnTabSelected -> updateStateSuspend {
-                buildState(copy(selectedTab = event.tab, selectedProductId = null, isEditingProfile = false, isOrderHistoryOpen = false, isDevicesOpen = false))
+                val base = copy(
+                    selectedTab = event.tab,
+                    selectedProductId = null,
+                    isEditingProfile = false,
+                    isOrderHistoryOpen = false,
+                    isDevicesOpen = false,
+                )
+                when (event.tab) {
+                    MainTab.Home -> loadHomeData(base)
+                    MainTab.Catalog -> loadCatalogData(base.copy(catalogPage = 0))
+                    MainTab.Cart -> loadCartData(base)
+                    MainTab.Profile -> loadProfileData(base)
+                }
             }
             is MainContainerUiEvent.OnProductSelected -> updateStateSuspend {
-                buildState(copy(selectedProductId = event.productId, detailsQuantity = 1))
+                val existingProduct = catalogProducts.firstOrNull { it.id == event.productId }
+                    ?: popularProducts.firstOrNull { it.id == event.productId }
+                    ?: cartItems.firstOrNull { it.product.id == event.productId }?.product
+                copy(
+                    selectedProductId = event.productId,
+                    detailsQuantity = 1,
+                    selectedProduct = existingProduct,
+                    detailsQuantityStepperState = EpsQuantityStepperState(
+                        value = 1,
+                        decreaseEnabled = false,
+                        increaseEnabled = existingProduct?.let { 1 < it.stock } ?: false,
+                        onDecrease = { onUiEvent(MainContainerUiEvent.OnDetailsQuantityDecreaseClicked) },
+                        onIncrease = { onUiEvent(MainContainerUiEvent.OnDetailsQuantityIncreaseClicked) },
+                    ),
+                    addToCartButtonState = EpsButtonState(
+                        text = "Добавить в корзину",
+                        enabled = existingProduct != null,
+                        onClick = { onUiEvent(MainContainerUiEvent.OnAddToCartClicked) },
+                    ),
+                    detailsBackButtonState = EpsButtonState(
+                        text = "Назад",
+                        type = EpsButtonType.Secondary,
+                        onClick = { onUiEvent(MainContainerUiEvent.OnDetailsBackClicked) },
+                    ),
+                )
             }
             MainContainerUiEvent.OnDetailsBackClicked -> updateStateSuspend {
-                buildState(copy(selectedProductId = null))
+                copy(selectedProductId = null, selectedProduct = null)
             }
             MainContainerUiEvent.OnDetailsQuantityDecreaseClicked -> updateStateSuspend {
-                buildState(copy(detailsQuantity = (detailsQuantity - 1).coerceAtLeast(1)))
+                val newQuantity = (detailsQuantity - 1).coerceAtLeast(1)
+                copy(
+                    detailsQuantity = newQuantity,
+                    detailsQuantityStepperState = detailsQuantityStepperState.copy(
+                        value = newQuantity,
+                        decreaseEnabled = newQuantity > 1,
+                        increaseEnabled = selectedProduct?.let { newQuantity < it.stock } ?: false,
+                    ),
+                )
             }
             MainContainerUiEvent.OnDetailsQuantityIncreaseClicked -> updateStateSuspend {
-                val stock = shopRepository.getProduct(selectedProductId.orEmpty())?.stock ?: detailsQuantity
-                buildState(copy(detailsQuantity = (detailsQuantity + 1).coerceAtMost(stock)))
+                val maxStock = selectedProduct?.stock ?: detailsQuantity
+                val newQuantity = (detailsQuantity + 1).coerceAtMost(maxStock)
+                copy(
+                    detailsQuantity = newQuantity,
+                    detailsQuantityStepperState = detailsQuantityStepperState.copy(
+                        value = newQuantity,
+                        decreaseEnabled = newQuantity > 1,
+                        increaseEnabled = selectedProduct?.let { newQuantity < it.stock } ?: false,
+                    ),
+                )
             }
             MainContainerUiEvent.OnAddToCartClicked -> updateStateSuspend {
                 val productId = selectedProductId ?: return@updateStateSuspend this
                 val added = shopRepository.addToCart(productId = productId, quantity = detailsQuantity)
                 if (added) {
-                    buildState(
+                    loadCartData(
                         copy(
                             selectedProductId = null,
+                            selectedProduct = null,
                             selectedTab = MainTab.Cart,
                             detailsQuantity = 1,
                             checkoutStatusMessage = null,
                         ),
                     )
                 } else {
-                    buildState(copy(checkoutStatusMessage = "Не удалось добавить товар в корзину"))
+                    copy(checkoutStatusMessage = "Не удалось добавить товар в корзину")
                 }
             }
-            is MainContainerUiEvent.OnHomeSearchChanged -> updateStateSuspend {
-                buildState(copy(catalogQuery = event.value, selectedTab = MainTab.Catalog, checkoutStatusMessage = null))
+            is MainContainerUiEvent.OnHomeSearchChanged -> {
+                searchQueryFlow.value = event.value
+                updateStateSuspend {
+                    copy(catalogQuery = event.value, selectedTab = MainTab.Catalog, checkoutStatusMessage = null)
+                }
             }
-            is MainContainerUiEvent.OnCatalogQueryChanged -> updateStateSuspend {
-                buildState(copy(catalogQuery = event.value, checkoutStatusMessage = null))
+            is MainContainerUiEvent.OnCatalogQueryChanged -> {
+                searchQueryFlow.value = event.value
+                updateStateSuspend {
+                    copy(catalogQuery = event.value, checkoutStatusMessage = null)
+                }
             }
             is MainContainerUiEvent.OnCategorySelected -> updateStateSuspend {
-                buildState(copy(selectedCategory = event.value, selectedTab = MainTab.Catalog))
+                loadCatalogData(copy(selectedCategory = event.value, selectedTab = MainTab.Catalog, catalogPage = 0))
             }
             is MainContainerUiEvent.OnCartQuantityChanged -> updateStateSuspend {
                 val updated = shopRepository.setCartQuantity(productId = event.productId, quantity = event.quantity)
-                buildState(copy(checkoutStatusMessage = if (updated) null else "Не удалось обновить корзину"))
+                loadCartData(copy(checkoutStatusMessage = if (updated) null else "Не удалось обновить корзину"))
             }
-            is MainContainerUiEvent.OnCheckoutAddressChanged -> updateStateSuspend {
-                buildState(copy(checkoutAddress = event.value, checkoutStatusMessage = null))
+            is MainContainerUiEvent.OnCheckoutCityChanged -> updateStateSuspend {
+                copy(
+                    checkoutCity = event.value,
+                    checkoutStatusMessage = null,
+                    cartCityTextFieldState = cartCityTextFieldState.copy(value = event.value),
+                )
+            }
+            is MainContainerUiEvent.OnCheckoutStreetChanged -> updateStateSuspend {
+                copy(
+                    checkoutStreet = event.value,
+                    checkoutStatusMessage = null,
+                    cartStreetTextFieldState = cartStreetTextFieldState.copy(value = event.value),
+                )
+            }
+            is MainContainerUiEvent.OnCheckoutHouseChanged -> updateStateSuspend {
+                copy(
+                    checkoutHouse = event.value,
+                    checkoutStatusMessage = null,
+                    cartHouseTextFieldState = cartHouseTextFieldState.copy(value = event.value),
+                )
+            }
+            is MainContainerUiEvent.OnCheckoutApartmentChanged -> updateStateSuspend {
+                copy(
+                    checkoutApartment = event.value,
+                    checkoutStatusMessage = null,
+                    cartApartmentTextFieldState = cartApartmentTextFieldState.copy(value = event.value),
+                )
             }
             is MainContainerUiEvent.OnPaymentMethodSelected -> updateStateSuspend {
-                buildState(copy(paymentMethod = event.value, checkoutStatusMessage = null))
+                copy(
+                    paymentMethod = event.value,
+                    checkoutStatusMessage = null,
+                    paymentButtonStates = paymentMethods.map { method ->
+                        EpsButtonState(
+                            text = method,
+                            type = if (event.value == method) EpsButtonType.Primary else EpsButtonType.Secondary,
+                            onClick = { onUiEvent(MainContainerUiEvent.OnPaymentMethodSelected(method)) },
+                        )
+                    },
+                )
             }
             MainContainerUiEvent.OnCheckoutClicked -> updateStateSuspend {
-                val order = shopRepository.checkout(
-                    address = checkoutAddress,
-                    paymentMethod = paymentMethod.toPaymentMethod(),
-                )
-                if (order == null) {
-                    buildState(copy(checkoutStatusMessage = "Не удалось оформить заказ"))
+                if (checkoutCity.isBlank() || checkoutStreet.isBlank() || checkoutHouse.isBlank()) {
+                    copy(checkoutStatusMessage = "Заполните город, улицу и дом")
                 } else {
-                    buildState(
-                        copy(
-                            checkoutStatusMessage = "Заказ #${order.number} создан. Оплата ожидает подтверждения.",
-                        ),
-                    )
+                    when (val result = checkoutUseCase.execute(
+                        city = checkoutCity,
+                        street = checkoutStreet,
+                        house = checkoutHouse,
+                        apartment = checkoutApartment,
+                        paymentMethod = paymentMethod.toPaymentMethod(),
+                    )) {
+                        is ShopCheckoutResult.Success -> {
+                            refreshOrders()
+                            loadCartData(
+                                copy(
+                                    checkoutStatusMessage = "Заказ #${result.order.number} создан. Оплата ожидает подтверждения.",
+                                ),
+                            )
+                        }
+                        is ShopCheckoutResult.Error -> {
+                            val message = when (result.errorCode) {
+                                "OUT_OF_STOCK" -> {
+                                    val items = result.details?.get("items")
+                                    if (items != null) "Товары закончились: $items"
+                                    else "Некоторые товары закончились"
+                                }
+                                "ADDRESS_NOT_FOUND" -> "Адрес доставки не найден"
+                                "CART_IS_EMPTY" -> "Корзина пуста"
+                                else -> "Не удалось оформить заказ"
+                            }
+                            loadCartData(copy(checkoutStatusMessage = message))
+                        }
+                    }
                 }
             }
             MainContainerUiEvent.OnEditProfileClicked -> updateStateSuspend {
-                val profile = profileRepository.getProfile()
-                buildState(
-                    copy(
-                        isEditingProfile = true,
-                        editProfileName = profile.fullName,
-                        editProfilePhone = profile.phone,
-                        editProfileAddress = profile.defaultAddress,
+                val profile = cachedProfile ?: return@updateStateSuspend this
+                copy(
+                    isEditingProfile = true,
+                    editProfileName = profile.fullName,
+                    editProfilePhone = profile.phone,
+                    editProfileAddress = profile.defaultAddress,
+                    editNameTextFieldState = EpsTextFieldState(
+                        value = profile.fullName,
+                        label = "Имя и фамилия",
+                        onValueChange = { onUiEvent(MainContainerUiEvent.OnEditProfileNameChanged(it)) },
+                    ),
+                    editPhoneTextFieldState = EpsTextFieldState(
+                        value = profile.phone,
+                        label = "Телефон",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        onValueChange = { onUiEvent(MainContainerUiEvent.OnEditProfilePhoneChanged(it)) },
+                    ),
+                    editAddressTextFieldState = EpsTextFieldState(
+                        value = profile.defaultAddress,
+                        label = "Адрес доставки по умолчанию",
+                        onValueChange = { onUiEvent(MainContainerUiEvent.OnEditProfileAddressChanged(it)) },
                     ),
                 )
             }
             MainContainerUiEvent.OnEditProfileBackClicked -> updateStateSuspend {
-                buildState(copy(isEditingProfile = false))
+                copy(isEditingProfile = false)
             }
             MainContainerUiEvent.OnOrderHistoryClicked -> updateStateSuspend {
-                buildState(copy(isOrderHistoryOpen = true))
+                loadOrderHistoryData(copy(isOrderHistoryOpen = true))
             }
             MainContainerUiEvent.OnOrderHistoryBackClicked -> updateStateSuspend {
-                buildState(copy(isOrderHistoryOpen = false))
+                copy(isOrderHistoryOpen = false)
             }
             MainContainerUiEvent.OnDevicesClicked -> updateStateSuspend {
-                buildState(copy(isDevicesOpen = true))
+                copy(isDevicesOpen = true)
             }
             MainContainerUiEvent.OnDevicesBackClicked -> updateStateSuspend {
-                buildState(copy(isDevicesOpen = false))
+                copy(isDevicesOpen = false)
             }
             MainContainerUiEvent.OnChangePinClicked -> {
                 navigate(com.example.kursovikkmp.navigation.NavigationAction.NavigateToChangePin)
             }
             is MainContainerUiEvent.OnDeviceRevokeClicked -> updateStateSuspend {
                 authService.revokePinDevice(event.deviceId)
-                buildState(this)
+                refreshDevices()
+                loadProfileData(this)
             }
             is MainContainerUiEvent.OnEditProfileNameChanged -> updateStateSuspend {
-                buildState(copy(editProfileName = event.value))
+                copy(
+                    editProfileName = event.value,
+                    editNameTextFieldState = editNameTextFieldState.copy(value = event.value),
+                )
             }
             is MainContainerUiEvent.OnEditProfilePhoneChanged -> updateStateSuspend {
-                buildState(copy(editProfilePhone = event.value))
+                copy(
+                    editProfilePhone = event.value,
+                    editPhoneTextFieldState = editPhoneTextFieldState.copy(value = event.value),
+                )
             }
             is MainContainerUiEvent.OnEditProfileAddressChanged -> updateStateSuspend {
-                buildState(copy(editProfileAddress = event.value))
+                copy(
+                    editProfileAddress = event.value,
+                    editAddressTextFieldState = editAddressTextFieldState.copy(value = event.value),
+                )
             }
             MainContainerUiEvent.OnSaveProfileClicked -> updateStateSuspend {
                 profileRepository.updateProfile(
@@ -150,81 +361,72 @@ class MainContainerViewModel(
                     phone = editProfilePhone,
                     defaultAddress = editProfileAddress,
                 )
-                buildState(
-                    copy(
-                        isEditingProfile = false,
-                    ),
-                )
+                refreshProfile()
+                loadProfileData(copy(isEditingProfile = false))
             }
             MainContainerUiEvent.OnLogoutClicked -> updateStateSuspend {
                 authService.logout()
                 replaceRoot(com.example.kursovikkmp.navigation.NavigationAction.NavigateToLogin)
-                buildState(MainContainerState())
+                MainContainerState()
+            }
+            MainContainerUiEvent.OnHomeRetryClicked -> updateStateSuspend {
+                loadHomeData(this)
+            }
+            MainContainerUiEvent.OnCatalogLoadMore -> updateStateSuspend {
+                if (catalogIsLoadingMore || catalogTotalPages <= 1 || catalogPage >= catalogTotalPages - 1) return@updateStateSuspend this
+                val nextPage = catalogPage + 1
+                val base = copy(catalogIsLoadingMore = true)
+                val result = shopRepository.getProducts(
+                    query = catalogQuery,
+                    category = selectedCategory.takeIf { it != ALL_CATEGORY },
+                    page = nextPage,
+                )
+                if (result == null) {
+                    base.copy(catalogIsLoadingMore = false, catalogError = "Ошибка загрузки")
+                } else {
+                    val (products, totalPages) = result
+                    val newProducts = products.map { product ->
+                        product.toUiState(
+                            cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
+                        )
+                    }
+                    base.copy(
+                        catalogProducts = catalogProducts + newProducts,
+                        catalogPage = nextPage,
+                        catalogTotalPages = totalPages,
+                        catalogIsLoadingMore = false,
+                    )
+                }
+            }
+            MainContainerUiEvent.OnOrdersLoadMore -> updateStateSuspend {
+                if (ordersIsLoadingMore || ordersTotalPages <= 1 || ordersPage >= ordersTotalPages - 1) return@updateStateSuspend this
+                val nextPage = ordersPage + 1
+                val base = copy(ordersIsLoadingMore = true)
+                val result = shopRepository.getOrders(page = nextPage)
+                if (result == null) {
+                    base.copy(ordersIsLoadingMore = false)
+                } else {
+                    val (newItems, totalPages) = result
+                    base.copy(
+                        orders = orders + newItems.map { it.toUiState() },
+                        ordersPage = nextPage,
+                        ordersTotalPages = totalPages,
+                        ordersIsLoadingMore = false,
+                    )
+                }
+            }
+            MainContainerUiEvent.OnCatalogRetryClicked -> updateStateSuspend {
+                loadCatalogData(copy(catalogPage = 0))
+            }
+            MainContainerUiEvent.OnCartRetryClicked -> updateStateSuspend {
+                loadCartData(this)
             }
         }
     }
 
-    private suspend fun buildState(source: MainContainerState): MainContainerState {
-        val categories = shopRepository.getCategories()
-        val selectedCategoryFilter = source.selectedCategory.takeIf { it != ALL_CATEGORY }
-        val catalogSourceProducts = shopRepository.getProducts(
-            query = source.catalogQuery,
-            category = selectedCategoryFilter,
-        )
-        val productUiStates = shopRepository.getProducts().map { product ->
-            product.toUiState(
-                cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
-            )
-        }
-        val catalogProducts = catalogSourceProducts.map { product ->
-            product.toUiState(
-                cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
-            )
-        }
-        val selectedProduct = productUiStates.firstOrNull { it.id == source.selectedProductId }
-        val cartItems = shopRepository.getCartItems().map { item ->
-            val product = item.product.toUiState(
-                cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(item.product.id)) },
-            )
-            CartItemUiState(
-                product = product,
-                quantity = item.quantity,
-                cardState = EpsCardState(),
-                quantityStepperState = EpsQuantityStepperState(
-                    value = item.quantity,
-                    onDecrease = {
-                        onUiEvent(MainContainerUiEvent.OnCartQuantityChanged(item.product.id, item.quantity - 1))
-                    },
-                    onIncrease = {
-                        onUiEvent(MainContainerUiEvent.OnCartQuantityChanged(item.product.id, item.quantity + 1))
-                    },
-                ),
-            )
-        }
-        val cartTotal = cartItems.sumOf { item -> item.totalRub }
-        val cartQuantities = cartItems.associate { item -> item.product.id to item.quantity }
-        val profile = profileRepository.getProfile()
-        val devices = authService.getPinDevices().map { device ->
-            DeviceUiState(
-                id = device.id,
-                name = device.name,
-                lastUsedText = device.lastUsedText,
-                isCurrent = device.isCurrent,
-                cardState = EpsCardState(),
-                revokeButtonState = EpsButtonState(
-                    text = "Отключить PIN",
-                    type = EpsButtonType.Secondary,
-                    onClick = { onUiEvent(MainContainerUiEvent.OnDeviceRevokeClicked(device.id)) },
-                ),
-            )
-        }
-
+    private fun loadCommonUi(source: MainContainerState): MainContainerState {
+        val categories = cachedCategories
         return source.copy(
-            cart = cartQuantities,
-            profileName = profile.fullName,
-            profileEmail = profile.email,
-            profilePhone = profile.phone,
-            profileAddress = profile.defaultAddress,
             navigationItems = MainTab.entries.map { tab ->
                 EpsNavigationItemState(
                     text = tab.title,
@@ -253,11 +455,6 @@ class MainContainerViewModel(
                     onClick = { onUiEvent(MainContainerUiEvent.OnCategorySelected(category)) },
                 )
             },
-            popularProducts = shopRepository.getPopularProducts(limit = 4).map { product ->
-                product.toUiState(
-                    cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
-                )
-            },
             catalogSearchState = EpsTextFieldState(
                 value = source.catalogQuery,
                 label = "Поиск товара",
@@ -270,33 +467,30 @@ class MainContainerViewModel(
                     onClick = { onUiEvent(MainContainerUiEvent.OnCategorySelected(category)) },
                 )
             },
-            catalogProducts = catalogProducts,
-            selectedProduct = selectedProduct,
             detailsBackButtonState = EpsButtonState(
                 text = "Назад",
                 type = EpsButtonType.Secondary,
                 onClick = { onUiEvent(MainContainerUiEvent.OnDetailsBackClicked) },
             ),
-            detailsQuantityStepperState = EpsQuantityStepperState(
-                value = source.detailsQuantity,
-                decreaseEnabled = source.detailsQuantity > 1,
-                increaseEnabled = selectedProduct?.let { source.detailsQuantity < it.stock } ?: false,
-                onDecrease = { onUiEvent(MainContainerUiEvent.OnDetailsQuantityDecreaseClicked) },
-                onIncrease = { onUiEvent(MainContainerUiEvent.OnDetailsQuantityIncreaseClicked) },
+            cartCityTextFieldState = EpsTextFieldState(
+                value = source.checkoutCity,
+                label = "Город",
+                onValueChange = { onUiEvent(MainContainerUiEvent.OnCheckoutCityChanged(it)) },
             ),
-            addToCartButtonState = EpsButtonState(
-                text = "Добавить в корзину",
-                enabled = selectedProduct != null,
-                onClick = { onUiEvent(MainContainerUiEvent.OnAddToCartClicked) },
+            cartStreetTextFieldState = EpsTextFieldState(
+                value = source.checkoutStreet,
+                label = "Улица",
+                onValueChange = { onUiEvent(MainContainerUiEvent.OnCheckoutStreetChanged(it)) },
             ),
-            cartItems = cartItems,
-            emptyCartCardState = EpsCardState(),
-            cartDividerState = EpsDividerState(),
-            cartTotalText = formatRub(cartTotal),
-            cartAddressTextFieldState = EpsTextFieldState(
-                value = source.checkoutAddress,
-                label = "Адрес доставки",
-                onValueChange = { onUiEvent(MainContainerUiEvent.OnCheckoutAddressChanged(it)) },
+            cartHouseTextFieldState = EpsTextFieldState(
+                value = source.checkoutHouse,
+                label = "Дом",
+                onValueChange = { onUiEvent(MainContainerUiEvent.OnCheckoutHouseChanged(it)) },
+            ),
+            cartApartmentTextFieldState = EpsTextFieldState(
+                value = source.checkoutApartment,
+                label = "Квартира",
+                onValueChange = { onUiEvent(MainContainerUiEvent.OnCheckoutApartmentChanged(it)) },
             ),
             paymentButtonStates = paymentMethods.map { method ->
                 EpsButtonState(
@@ -305,12 +499,18 @@ class MainContainerViewModel(
                     onClick = { onUiEvent(MainContainerUiEvent.OnPaymentMethodSelected(method)) },
                 )
             },
-            checkoutButtonState = EpsButtonState(
-                text = "Подтвердить заказ",
-                enabled = cartItems.isNotEmpty(),
-                onClick = { onUiEvent(MainContainerUiEvent.OnCheckoutClicked) },
+            emptyCartCardState = EpsCardState(),
+            cartDividerState = EpsDividerState(),
+            emptyDevicesCardState = EpsCardState(),
+            profileActionCardState = EpsCardState(),
+            changePinActionCardState = EpsCardState(
+                onClick = { onUiEvent(MainContainerUiEvent.OnChangePinClicked) },
             ),
-            checkoutStatusMessage = source.checkoutStatusMessage,
+            devicesActionCardState = EpsCardState(
+                onClick = { onUiEvent(MainContainerUiEvent.OnDevicesClicked) },
+            ),
+            notificationsActionCardState = EpsCardState(),
+            orderCardState = EpsCardState(),
             profileEditButtonState = EpsButtonState(
                 text = "Редактировать",
                 type = EpsButtonType.Secondary,
@@ -331,28 +531,156 @@ class MainContainerViewModel(
                 type = EpsButtonType.Secondary,
                 onClick = { onUiEvent(MainContainerUiEvent.OnOrderHistoryBackClicked) },
             ),
-            orders = shopRepository.getOrders().map { it.toUiState() },
             devicesBackButtonState = EpsButtonState(
                 text = "Назад",
                 type = EpsButtonType.Secondary,
                 onClick = { onUiEvent(MainContainerUiEvent.OnDevicesBackClicked) },
             ),
-            devices = devices,
-            emptyDevicesCardState = EpsCardState(),
-            profileActionCardState = EpsCardState(),
-            changePinActionCardState = EpsCardState(
-                onClick = { onUiEvent(MainContainerUiEvent.OnChangePinClicked) },
-            ),
-            devicesActionCardState = EpsCardState(
-                onClick = { onUiEvent(MainContainerUiEvent.OnDevicesClicked) },
-            ),
-            notificationsActionCardState = EpsCardState(),
-            orderCardState = EpsCardState(),
             editBackButtonState = EpsButtonState(
                 text = "Назад",
                 type = EpsButtonType.Secondary,
                 onClick = { onUiEvent(MainContainerUiEvent.OnEditProfileBackClicked) },
             ),
+            editSaveButtonState = EpsButtonState(
+                text = "Сохранить изменения",
+                onClick = { onUiEvent(MainContainerUiEvent.OnSaveProfileClicked) },
+            ),
+            editEmailTextFieldState = EpsTextFieldState(
+                value = cachedProfile?.email.orEmpty(),
+                label = "Email",
+                enabled = false,
+            ),
+        )
+    }
+
+    private suspend fun loadHomeData(source: MainContainerState): MainContainerState {
+        val products = homeViewModel.loadHomeData()
+        if (products == null) {
+            return loadCommonUi(source).copy(homeError = "Ошибка загрузки")
+        }
+        val popularProducts = products.map { product ->
+            product.toUiState(
+                cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
+            )
+        }
+        return loadCommonUi(source).copy(
+            popularProducts = popularProducts,
+            homeError = null,
+        )
+    }
+
+    private suspend fun loadCatalogData(source: MainContainerState): MainContainerState {
+        val selectedCategory = source.selectedCategory.takeIf { it != ALL_CATEGORY }
+        val result = catalogViewModel.loadCatalogData(
+            query = source.catalogQuery,
+            category = selectedCategory,
+            page = source.catalogPage,
+        )
+        if (result == null) {
+            return loadCommonUi(source).copy(catalogError = "Ошибка загрузки")
+        }
+        val (products, totalPages) = result
+        val catalogProducts = products.map { product ->
+            product.toUiState(
+                cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(product.id)) },
+            )
+        }
+        val selectedProduct = catalogProducts.firstOrNull { it.id == source.selectedProductId }
+        val quantity = source.detailsQuantity
+        return loadCommonUi(source).copy(
+            catalogProducts = catalogProducts,
+            catalogPage = source.catalogPage,
+            catalogTotalPages = totalPages,
+            selectedProduct = selectedProduct,
+            catalogError = null,
+            detailsQuantityStepperState = EpsQuantityStepperState(
+                value = quantity,
+                decreaseEnabled = quantity > 1,
+                increaseEnabled = selectedProduct?.let { quantity < it.stock } ?: false,
+                onDecrease = { onUiEvent(MainContainerUiEvent.OnDetailsQuantityDecreaseClicked) },
+                onIncrease = { onUiEvent(MainContainerUiEvent.OnDetailsQuantityIncreaseClicked) },
+            ),
+            addToCartButtonState = EpsButtonState(
+                text = "Добавить в корзину",
+                enabled = selectedProduct != null,
+                onClick = { onUiEvent(MainContainerUiEvent.OnAddToCartClicked) },
+            ),
+        )
+    }
+
+    private suspend fun loadCartData(source: MainContainerState): MainContainerState {
+        val result = cartViewModel.loadCartData()
+        if (result == null) {
+            return loadCommonUi(source).copy(cartError = "Ошибка загрузки")
+        }
+        val (items, serverTotalStr) = result
+        val cartItems = items.map { item ->
+            val cartProduct = item.product.toUiState(
+                cardOnClick = { onUiEvent(MainContainerUiEvent.OnProductSelected(item.product.id)) },
+            )
+            CartItemUiState(
+                product = cartProduct,
+                quantity = item.quantity,
+                cardState = EpsCardState(),
+                quantityStepperState = EpsQuantityStepperState(
+                    value = item.quantity,
+                    onDecrease = {
+                        onUiEvent(
+                            MainContainerUiEvent.OnCartQuantityChanged(
+                                item.product.id,
+                                item.quantity - 1,
+                            ),
+                        )
+                    },
+                    onIncrease = {
+                        onUiEvent(
+                            MainContainerUiEvent.OnCartQuantityChanged(
+                                item.product.id,
+                                item.quantity + 1,
+                            ),
+                        )
+                    },
+                ),
+            )
+        }
+        val cartTotalText = formatRub(serverTotalStr ?: "0")
+        val cartQuantities = cartItems.associate { item -> item.product.id to item.quantity }
+        return loadCommonUi(source).copy(
+            cart = cartQuantities,
+            cartItems = cartItems,
+            cartTotalText = cartTotalText,
+            cartError = null,
+            checkoutButtonState = EpsButtonState(
+                text = "Подтвердить заказ",
+                enabled = cartItems.isNotEmpty(),
+                onClick = { onUiEvent(MainContainerUiEvent.OnCheckoutClicked) },
+            ),
+            checkoutStatusMessage = source.checkoutStatusMessage,
+        )
+    }
+
+    private suspend fun loadProfileData(source: MainContainerState): MainContainerState {
+        val profile = cachedProfile ?: return loadCommonUi(source)
+        val devices = cachedDevices.map { device ->
+            DeviceUiState(
+                id = device.id,
+                name = device.name,
+                lastUsedText = device.lastUsedText,
+                isCurrent = device.isCurrent,
+                cardState = EpsCardState(),
+                revokeButtonState = EpsButtonState(
+                    text = "Отключить PIN",
+                    type = EpsButtonType.Secondary,
+                    onClick = { onUiEvent(MainContainerUiEvent.OnDeviceRevokeClicked(device.id)) },
+                ),
+            )
+        }
+        return loadCommonUi(source).copy(
+            profileName = profile.fullName,
+            profileEmail = profile.email,
+            profilePhone = profile.phone,
+            profileAddress = profile.defaultAddress,
+            devices = devices,
             editNameTextFieldState = EpsTextFieldState(
                 value = source.editProfileName,
                 label = "Имя и фамилия",
@@ -364,19 +692,24 @@ class MainContainerViewModel(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 onValueChange = { onUiEvent(MainContainerUiEvent.OnEditProfilePhoneChanged(it)) },
             ),
-            editEmailTextFieldState = EpsTextFieldState(
-                value = profile.email,
-                label = "Email",
-                enabled = false,
-            ),
             editAddressTextFieldState = EpsTextFieldState(
                 value = source.editProfileAddress,
                 label = "Адрес доставки по умолчанию",
                 onValueChange = { onUiEvent(MainContainerUiEvent.OnEditProfileAddressChanged(it)) },
             ),
-            editSaveButtonState = EpsButtonState(
-                text = "Сохранить изменения",
-                onClick = { onUiEvent(MainContainerUiEvent.OnSaveProfileClicked) },
+        )
+    }
+
+    private fun loadOrderHistoryData(source: MainContainerState): MainContainerState {
+        val orders = cachedOrders.map { it.toUiState() }
+        return loadCommonUi(source).copy(
+            orders = orders,
+            ordersPage = 0,
+            ordersTotalPages = cachedOrdersTotalPages,
+            orderHistoryBackButtonState = EpsButtonState(
+                text = "Назад",
+                type = EpsButtonType.Secondary,
+                onClick = { onUiEvent(MainContainerUiEvent.OnOrderHistoryBackClicked) },
             ),
         )
     }
@@ -452,12 +785,12 @@ class MainContainerViewModel(
 
         private val paymentMethods = listOf("Карта", "СБП", "При получении")
 
-        private fun formatRub(value: Double): String {
-            val rounded = "%.2f".format(value)
-            val intPart = rounded.substringBefore('.')
-            val decPart = rounded.substringAfter('.')
-            val grouped = intPart.reversed().chunked(3).joinToString(" ").reversed()
-            return if (decPart == "00") "$grouped RUB" else "$grouped.$decPart RUB"
+        private fun formatRub(value: String): String {
+            val parts = value.split(".")
+            val rub = parts[0].toLongOrNull() ?: 0L
+            val kop = parts.getOrElse(1) { "0" }.padEnd(2, '0').take(2)
+            val grouped = rub.toString().reversed().chunked(3).joinToString(" ").reversed()
+            return if (kop == "00") "$grouped RUB" else "$grouped.$kop RUB"
         }
     }
 }

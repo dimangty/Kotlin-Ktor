@@ -95,6 +95,17 @@ internal class OrderService {
                     rs.next()
                     rs.getInt(1)
                 } ?: throw ApiException(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Failed to generate order number")
+                val addressSnapshot = buildString {
+                    append(address[AddressesTable.city])
+                    append(", ")
+                    append(address[AddressesTable.street])
+                    append(", ")
+                    append(address[AddressesTable.house])
+                    if (address[AddressesTable.apartment].isNotBlank()) {
+                        append(", кв. ")
+                        append(address[AddressesTable.apartment])
+                    }
+                }
                 OrdersTable.insert {
                     it[OrdersTable.id] = uuidFrom(orderId)
                     it[OrdersTable.number] = orderNumber
@@ -102,6 +113,7 @@ internal class OrderService {
                     it[OrdersTable.status] = OrderStatus.CREATED.name
                     it[OrdersTable.totalAmount] = total
                     it[OrdersTable.deliveryAddressId] = uuidFrom(request.deliveryAddressId)
+                    it[OrdersTable.deliveryAddressSnapshot] = addressSnapshot
                     it[OrdersTable.paymentId] = null
                     it[OrdersTable.createdAt] = nowInstant()
                     it[OrdersTable.comment] = request.comment
@@ -144,9 +156,10 @@ internal class OrderService {
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
                 val sqlState = (e.cause as? SQLException)?.sqlState
                 if (sqlState == "23505") {
+                    if (idempotencyKey.isNullOrBlank()) throw e
                     exec("ROLLBACK TO SAVEPOINT create_order")
                     val cached = IdempotencyKeysTable.selectAll().where {
-                        (IdempotencyKeysTable.key eq idempotencyKey!!) and
+                        (IdempotencyKeysTable.key eq idempotencyKey) and
                             (IdempotencyKeysTable.userId eq uuidFrom(userId)) and
                             (IdempotencyKeysTable.endpoint eq "POST /orders")
                     }.singleOrNull()

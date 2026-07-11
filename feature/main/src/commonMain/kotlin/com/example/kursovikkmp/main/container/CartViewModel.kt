@@ -1,9 +1,17 @@
 package com.example.kursovikkmp.main.container
 
+import com.example.kursovikkmp.home.domain.ShopCartItem
+import com.example.kursovikkmp.home.domain.ShopRepository
 import com.example.kursovikkmp.mvvm.BaseViewModel
 
-class CartViewModel : BaseViewModel<CartUiEvent, CartState>(CartState()) {
+class CartViewModel(
+    private val shopRepository: ShopRepository,
+) : BaseViewModel<CartUiEvent, CartState>(CartState()) {
     private var onContainerUiEvent: (MainContainerUiEvent) -> Unit = {}
+
+    suspend fun loadCartData(): Pair<List<ShopCartItem>, String?>? {
+        return shopRepository.getCartItems()
+    }
 
     fun bind(
         containerState: MainContainerState,
@@ -21,8 +29,17 @@ class CartViewModel : BaseViewModel<CartUiEvent, CartState>(CartState()) {
             is CartUiEvent.OnQuantityChanged -> onContainerUiEvent(
                 MainContainerUiEvent.OnCartQuantityChanged(event.productId, event.quantity),
             )
-            is CartUiEvent.OnCheckoutAddressChanged -> onContainerUiEvent(
-                MainContainerUiEvent.OnCheckoutAddressChanged(event.value),
+            is CartUiEvent.OnCheckoutCityChanged -> onContainerUiEvent(
+                MainContainerUiEvent.OnCheckoutCityChanged(event.value),
+            )
+            is CartUiEvent.OnCheckoutStreetChanged -> onContainerUiEvent(
+                MainContainerUiEvent.OnCheckoutStreetChanged(event.value),
+            )
+            is CartUiEvent.OnCheckoutHouseChanged -> onContainerUiEvent(
+                MainContainerUiEvent.OnCheckoutHouseChanged(event.value),
+            )
+            is CartUiEvent.OnCheckoutApartmentChanged -> onContainerUiEvent(
+                MainContainerUiEvent.OnCheckoutApartmentChanged(event.value),
             )
             is CartUiEvent.OnPaymentMethodSelected -> onContainerUiEvent(
                 MainContainerUiEvent.OnPaymentMethodSelected(event.value),
@@ -49,8 +66,17 @@ class CartViewModel : BaseViewModel<CartUiEvent, CartState>(CartState()) {
                 ),
             )
         },
-        addressTextFieldState = addressTextFieldState.copy(
-            onValueChange = { onUiEvent(CartUiEvent.OnCheckoutAddressChanged(it)) },
+        cityTextFieldState = cityTextFieldState.copy(
+            onValueChange = { onUiEvent(CartUiEvent.OnCheckoutCityChanged(it)) },
+        ),
+        streetTextFieldState = streetTextFieldState.copy(
+            onValueChange = { onUiEvent(CartUiEvent.OnCheckoutStreetChanged(it)) },
+        ),
+        houseTextFieldState = houseTextFieldState.copy(
+            onValueChange = { onUiEvent(CartUiEvent.OnCheckoutHouseChanged(it)) },
+        ),
+        apartmentTextFieldState = apartmentTextFieldState.copy(
+            onValueChange = { onUiEvent(CartUiEvent.OnCheckoutApartmentChanged(it)) },
         ),
         paymentSelectorState = paymentSelectorState.copy(
             buttonStates = paymentSelectorState.buttonStates.map { buttonState ->

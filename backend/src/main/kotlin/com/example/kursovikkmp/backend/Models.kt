@@ -191,7 +191,9 @@ internal data class OrderDto(
     @Serializable(with = BigDecimalAsStringSerializer::class)
     val totalAmount: BigDecimal,
     val deliveryAddressId: String,
+    val deliveryAddress: String? = null,
     val paymentId: String?,
+    val paymentMethod: PaymentMethod? = null,
     val createdAt: String,
     val comment: String?,
 )
@@ -265,6 +267,33 @@ internal data class CreateReviewRequest(val rating: Int, val text: String)
 @Serializable
 internal data class OrderStatusTransitionRequest(val status: OrderStatus)
 
+@Serializable
+internal data class CreateProductRequest(
+    val categoryId: String,
+    val name: String,
+    val description: String,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val price: BigDecimal,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val discountPrice: BigDecimal? = null,
+    val stock: Int = 0,
+    val imageUrls: List<String> = emptyList(),
+)
+
+@Serializable
+internal data class UpdateProductRequest(
+    val categoryId: String? = null,
+    val name: String? = null,
+    val description: String? = null,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val price: BigDecimal? = null,
+    @Serializable(with = BigDecimalAsStringSerializer::class)
+    val discountPrice: BigDecimal? = null,
+    val stock: Int? = null,
+    val isActive: Boolean? = null,
+    val imageUrls: List<String>? = null,
+)
+
 internal data class UserRecord(
     val id: String,
     val email: String,
@@ -332,11 +361,12 @@ internal data class OrderRecord(
     val items: List<OrderItemDto>,
     val totalAmount: BigDecimal,
     val deliveryAddressId: String,
+    val deliveryAddress: String?,
     val paymentId: String?,
     val createdAt: Instant,
     val comment: String?,
 ) {
-    fun toDto() = OrderDto(id, number, userId, status, items, totalAmount, deliveryAddressId, paymentId, createdAt.toString(), comment)
+    fun toDto() = OrderDto(id, number, userId, status, items, totalAmount, deliveryAddressId, deliveryAddress, paymentId, null, createdAt.toString(), comment)
 }
 
 internal data class PaymentRecord(

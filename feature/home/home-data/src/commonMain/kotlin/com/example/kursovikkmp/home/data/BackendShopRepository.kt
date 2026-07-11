@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.home.data
 
 import com.example.kursovikkmp.home.domain.ShopCartItem
+import com.example.kursovikkmp.home.domain.ShopCheckoutResult
 import com.example.kursovikkmp.home.domain.ShopOrder
 import com.example.kursovikkmp.home.domain.ShopOrderStatus
 import com.example.kursovikkmp.home.domain.ShopPaymentMethod
@@ -26,26 +27,26 @@ class BackendShopRepository(
     private var categoriesById: Map<String, String> = emptyMap()
     private var categoryIdsByName: Map<String, String> = emptyMap()
 
-    override suspend fun getCategories(): List<String> =
-        loadCategories().map { it.name }
+    override suspend fun getCategories(): List<String>? =
+        loadCategories()?.map { it.name }
 
-    override suspend fun getProducts(query: String, category: String?): List<ShopProduct> {
+    override suspend fun getProducts(query: String, category: String?, page: Int, size: Int, sort: String?): Pair<List<ShopProduct>, Int>? {
         val categoryId = category?.let { categoryIds()[it] }
         val response = if (query.isBlank()) {
-            shopApi.getProducts(categoryId)
+            shopApi.getProducts(categoryId = categoryId, page = page, size = size, sort = sort)
         } else {
-            shopApi.searchProducts(query = query, categoryId = categoryId)
+            shopApi.searchProducts(query = query, categoryId = categoryId, page = page, size = size)
         }
         return when (response) {
-            is RemoteResult.Success -> response.data.items.map { it.toDomain() }
-            is RemoteResult.Error -> emptyList()
+            is RemoteResult.Success -> Pair(response.data.items.map { it.toDomain() }, response.data.totalPages)
+            is RemoteResult.Error -> null
         }
     }
 
-    override suspend fun getPopularProducts(limit: Int): List<ShopProduct> =
+    override suspend fun getPopularProducts(limit: Int): List<ShopProduct>? =
         when (val response = shopApi.getPopularProducts(limit)) {
             is RemoteResult.Success -> response.data.map { it.toDomain() }
-            is RemoteResult.Error -> emptyList()
+            is RemoteResult.Error -> null
         }
 
     override suspend fun getProduct(id: String): ShopProduct? =
@@ -54,34 +55,45 @@ class BackendShopRepository(
             is RemoteResult.Error -> null
         }
 
-    override suspend fun getCartItems(): List<ShopCartItem> =
+    override suspend fun getCartItems(): Pair<List<ShopCartItem>, String?>? =
         when (val response = shopApi.getCart()) {
-            is RemoteResult.Success ->
-                response.data.items.mapNotNull { item ->
-                    getProduct(item.productId)?.let { product ->
-                        ShopCartItem(
-                            product = product,
-                            quantity = item.quantity,
-                            serverTotalRub = null,
-                        )
-                    }
+            is RemoteResult.Success -> {
+                val items = response.data.items.map { item ->
+                    val product = ShopProduct(
+                        id = item.productId,
+                        name = item.productName,
+                        category = "",
+                        description = "",
+                        priceRub = item.priceSnapshot,
+                        stock = Int.MAX_VALUE,
+                        rating = 0.0,
+                        reviews = 0,
+                        imageUrl = item.imageUrl?.let { resolveImageUrl(it) },
+                    )
+                    ShopCartItem(
+                        product = product,
+                        quantity = item.quantity,
+                        serverTotalRub = null,
+                    )
                 }
+                Pair(items, response.data.totalAmount)
+            }
 
-            is RemoteResult.Error -> emptyList()
-        }
-
-    // Возвращает серверный totalAmount корзины (M8: клиент не считает сумму сам).
-    suspend fun getCartTotal(): Double? =
-        when (val response = shopApi.getCart()) {
-            is RemoteResult.Success -> response.data.totalAmount.toRubDouble()
             is RemoteResult.Error -> null
         }
 
-    override suspend fun getOrders(): List<ShopOrder> {
-        val addressesById = loadAddresses().associate { it.id to it.toText() }
-        return when (val response = shopApi.getOrders()) {
-            is RemoteResult.Success -> response.data.items.map { it.toDomain(addressesById[it.deliveryAddressId]) }
-            is RemoteResult.Error -> emptyList()
+    // Возвращает серверный totalAmount корзины (M8: клиент не считает сумму сам).
+    suspend fun getCartTotal(): String? =
+        when (val response = shopApi.getCart()) {
+            is RemoteResult.Success -> response.data.totalAmount
+            is RemoteResult.Error -> null
+        }
+
+    override suspend fun getOrders(page: Int, size: Int): Pair<List<ShopOrder>, Int>? {
+        val addressesById = loadAddresses()?.associate { it.id to it.toText() } ?: emptyMap()
+        return when (val response = shopApi.getOrders(page = page, size = size)) {
+            is RemoteResult.Success -> response.data.items.map { it.toDomain(addressesById[it.deliveryAddressId]) } to response.data.totalPages
+            is RemoteResult.Error -> null
         }
     }
 
@@ -106,39 +118,62 @@ class BackendShopRepository(
                 }
         }
 
-    // M7: переиспользует существующий адрес, если он уже сохранён.
-    override suspend fun checkout(address: String, paymentMethod: ShopPaymentMethod): ShopOrder? {
-        if (address.isBlank()) return null
-
-        val addressRequest = address.toAddressRequest()
-        val addressId = findOrCreateAddress(addressRequest) ?: return null
-
-        val order = when (
-            val orderResponse = shopApi.createOrder(
-                CreateOrderRequest(
-                    deliveryAddressId = addressId,
-                    paymentMethod = paymentMethod.toBackend(),
-                ),
-            )
-        ) {
-            is RemoteResult.Success -> orderResponse.data
-            is RemoteResult.Error -> return null
+    override suspend fun checkout(
+        city: String,
+        street: String,
+        house: String,
+        apartment: String,
+        paymentMethod: ShopPaymentMethod,
+    ): ShopCheckoutResult {
+        if (city.isBlank() && street.isBlank() && house.isBlank() && apartment.isBlank()) {
+            return ShopCheckoutResult.Error(null, null)
         }
+
+        val addressRequest = UpsertAddressRequest(
+            city = city.trim(),
+            street = street.trim(),
+            house = house.trim(),
+            apartment = apartment.trim(),
+        )
+        val addressId = findOrCreateAddress(addressRequest)
+            ?: return ShopCheckoutResult.Error(null, null)
+
+        val orderResponse = shopApi.createOrder(
+            CreateOrderRequest(
+                deliveryAddressId = addressId,
+                paymentMethod = paymentMethod.toBackend(),
+            ),
+        )
+        val order = when (orderResponse) {
+            is RemoteResult.Success -> orderResponse.data
+            is RemoteResult.Error.ServerError -> return ShopCheckoutResult.Error(
+                orderResponse.errorCode,
+                orderResponse.details,
+            )
+            is RemoteResult.Error -> return ShopCheckoutResult.Error(null, null)
+        }
+
+        val deliveryAddress = listOf(city, street, house, apartment)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
 
         order.paymentId?.let { paymentId ->
             if (shopApi.confirmPayment(paymentId) is RemoteResult.Error) {
-                // Возвращаем созданный заказ, даже если подтверждение оплаты не прошло —
-                // заказ существует со статусом CREATED, оплата PENDING, можно подтвердить позже.
-                return order.toDomain(deliveryAddress = address.trim(), paymentMethodOverride = paymentMethod)
+                return ShopCheckoutResult.Success(
+                    order.toDomain(deliveryAddress = deliveryAddress, paymentMethodOverride = paymentMethod),
+                )
             }
         }
 
-        return order.toDomain(deliveryAddress = address.trim(), paymentMethodOverride = paymentMethod)
+        return ShopCheckoutResult.Success(
+            order.toDomain(deliveryAddress = deliveryAddress, paymentMethodOverride = paymentMethod),
+        )
     }
 
     // M7: ищет существующий адрес с теми же полями перед созданием нового.
     private suspend fun findOrCreateAddress(request: UpsertAddressRequest): String? {
-        val existing = loadAddresses()
+        val existing = loadAddresses() ?: return null
         val match = existing.firstOrNull { addr ->
             addr.city.trim().equals(request.city.trim(), ignoreCase = true) &&
                 addr.street.trim().equals(request.street.trim(), ignoreCase = true) &&
@@ -158,7 +193,7 @@ class BackendShopRepository(
             name = name,
             category = categoryNames()[categoryId] ?: categoryId,
             description = description,
-            priceRub = (discountPrice ?: price).toRubDouble(),
+            priceRub = discountPrice ?: price,
             stock = stock,
             rating = rating ?: 0.0,
             reviews = reviewsCount,
@@ -171,7 +206,7 @@ class BackendShopRepository(
             name = name,
             category = categoryNames()[categoryId] ?: categoryId,
             description = description,
-            priceRub = (discountPrice ?: price).toRubDouble(),
+            priceRub = discountPrice ?: price,
             stock = stock,
             rating = rating ?: 0.0,
             reviews = reviewsCount,
@@ -185,8 +220,22 @@ class BackendShopRepository(
     private fun OrderDto.toDomain(
         deliveryAddress: String? = null,
         paymentMethodOverride: ShopPaymentMethod? = null,
-    ): ShopOrder =
-        ShopOrder(
+    ): ShopOrder {
+        val effectiveAddress = this.deliveryAddress
+            ?.takeIf { it.isNotBlank() }
+            ?: deliveryAddress
+            ?: deliveryAddressId
+
+        val effectivePayment = this.paymentMethod?.let { raw ->
+            when (raw.uppercase()) {
+                "CARD" -> ShopPaymentMethod.Card
+                "SBP" -> ShopPaymentMethod.Sbp
+                "ON_DELIVERY" -> ShopPaymentMethod.OnDelivery
+                else -> null
+            }
+        } ?: paymentMethodOverride ?: ShopPaymentMethod.Card
+
+        return ShopOrder(
             number = number,
             status = when (status) {
                 "CREATED" -> ShopOrderStatus.Created
@@ -197,12 +246,13 @@ class BackendShopRepository(
                 "CANCELLED" -> ShopOrderStatus.Cancelled
                 else -> ShopOrderStatus.Created
             },
-            totalRub = totalAmount.toRubDouble(),
-            deliveryAddress = deliveryAddress ?: deliveryAddressId,
-            paymentMethod = paymentMethodOverride ?: ShopPaymentMethod.Card,
+            totalRub = totalAmount,
+            deliveryAddress = effectiveAddress,
+            paymentMethod = effectivePayment,
         )
+    }
 
-    private suspend fun loadCategories(): List<CategoryDto> =
+    private suspend fun loadCategories(): List<CategoryDto>? =
         when (val response = shopApi.getCategories()) {
             is RemoteResult.Success -> {
                 categoriesById = response.data.associate { it.id to it.name }
@@ -210,7 +260,7 @@ class BackendShopRepository(
                 response.data
             }
 
-            is RemoteResult.Error -> emptyList()
+            is RemoteResult.Error -> null
         }
 
     private suspend fun categoryNames(): Map<String, String> {
@@ -223,41 +273,11 @@ class BackendShopRepository(
         return categoryIdsByName
     }
 
-    private suspend fun loadAddresses(): List<AddressDto> =
+    private suspend fun loadAddresses(): List<AddressDto>? =
         when (val response = shopApi.getAddresses()) {
             is RemoteResult.Success -> response.data
-            is RemoteResult.Error -> emptyList()
+            is RemoteResult.Error -> null
         }
-
-    // M7: улучшенный парсинг адреса — поддержка "город, улица, дом, квартира".
-    private fun String.toAddressRequest(): UpsertAddressRequest {
-        val normalized = trim()
-        val parts = normalized.split(",").map { it.trim() }.filter { it.isNotBlank() }
-        return when {
-            parts.size >= 4 -> UpsertAddressRequest(
-                city = parts[0],
-                street = parts[1],
-                house = parts[2],
-                apartment = parts[3],
-            )
-            parts.size == 3 -> UpsertAddressRequest(
-                city = parts[0],
-                street = parts[1],
-                house = parts[2],
-            )
-            parts.size == 2 -> UpsertAddressRequest(
-                city = parts[0],
-                street = parts[1],
-                house = "1",
-            )
-            else -> UpsertAddressRequest(
-                city = normalized,
-                street = normalized,
-                house = "1",
-            )
-        }
-    }
-
     private fun AddressDto.toText(): String =
         listOf(city, street, house, apartment)
             .map { it.trim() }
@@ -272,6 +292,6 @@ private fun ShopPaymentMethod.toBackend(): String =
         ShopPaymentMethod.OnDelivery -> "ON_DELIVERY"
     }
 
-// M8: сохраняем копейки как Double, не отбрасываем дробную часть.
-internal fun String.toRubDouble(): Double =
-    toDoubleOrNull() ?: substringBefore('.').toDoubleOrNull() ?: 0.0
+// M8: сохраняем сырую строку с сервера без Double-конверсии.
+internal fun String.toRubString(): String =
+    if (contains('.')) this else if (isEmpty()) "0.00" else "$this.00"

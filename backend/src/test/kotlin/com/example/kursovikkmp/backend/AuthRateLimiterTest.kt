@@ -6,6 +6,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import org.testcontainers.DockerClientFactory
+import org.testcontainers.containers.GenericContainer
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -49,5 +51,43 @@ class AuthRateLimiterTest {
         // Запросы за лимитом должны получить 429
         assertEquals(HttpStatusCode(429, "Too Many Requests"), responses[limit], "Request over limit should be rate limited")
         assertEquals(HttpStatusCode(429, "Too Many Requests"), responses[limit + 1], "Request over limit should be rate limited")
+    }
+
+    @Test
+    fun redisDenyBranchRejectsOverLimit() {
+        val dockerAvailable = runCatching {
+            DockerClientFactory.instance().client()
+            true
+        }.getOrDefault(false)
+        if (!dockerAvailable) {
+            println("redisDenyBranchRejectsOverLimit skipped: Docker not available")
+            return
+        }
+        val redis = GenericContainer("redis:7-alpine")
+            .withExposedPorts(6379)
+        redis.start()
+        try {
+            val redisUrl = "redis://${redis.host}:${redis.getMappedPort(6379)}"
+            System.setProperty("REDIS_URL", redisUrl)
+            testApplication {
+                application { module() }
+                val limit = AppConstants.LOGIN_LIMIT
+                val responses = mutableListOf<HttpStatusCode>()
+                repeat(limit + 2) {
+                    val response = client.post("/api/v1/auth/login") {
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"email":"unknown@example.com","password":"wrong"}""")
+                    }
+                    responses.add(response.status)
+                }
+                repeat(limit) {
+                    assertEquals(HttpStatusCode.Unauthorized, responses[it], "Request $it should be allowed")
+                }
+                assertEquals(HttpStatusCode(429, "Too Many Requests"), responses[limit], "Request $limit should be rate limited (Redis deny branch)")
+                assertEquals(HttpStatusCode(429, "Too Many Requests"), responses[limit + 1], "Request ${limit + 1} should be rate limited (Redis deny branch)")
+            }
+        } finally {
+            redis.stop()
+        }
     }
 }

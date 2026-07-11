@@ -121,7 +121,10 @@ internal fun MainContainerState.toCartContentState(): EpsCartContentState =
         ),
         dividerState = cartDividerState,
         totalState = EpsCartTotalState(cartTotalText),
-        addressTextFieldState = cartAddressTextFieldState,
+        cityTextFieldState = cartCityTextFieldState,
+        streetTextFieldState = cartStreetTextFieldState,
+        houseTextFieldState = cartHouseTextFieldState,
+        apartmentTextFieldState = cartApartmentTextFieldState,
         paymentSelectorState = EpsPaymentSelectorState(
             title = "Оплата",
             buttonStates = paymentButtonStates,

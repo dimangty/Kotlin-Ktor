@@ -127,7 +127,7 @@ internal class AuthRateLimiter {
                     if count == 1 then
                         redis.call('EXPIRE', KEYS[1], ARGV[1])
                     end
-                    return count <= tonumber(ARGV[2])
+                    if count <= tonumber(ARGV[2]) then return 1 else return 0 end
                 """.trimIndent()
                 (jedis.eval(script, 1, "rl:$key", windowSeconds.toString(), limit.toString()) as Long) == 1L
             }

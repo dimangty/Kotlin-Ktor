@@ -13,7 +13,10 @@ sealed interface MainContainerUiEvent : UiEvent {
     data class OnCatalogQueryChanged(val value: String) : MainContainerUiEvent
     data class OnCategorySelected(val value: String) : MainContainerUiEvent
     data class OnCartQuantityChanged(val productId: String, val quantity: Int) : MainContainerUiEvent
-    data class OnCheckoutAddressChanged(val value: String) : MainContainerUiEvent
+    data class OnCheckoutCityChanged(val value: String) : MainContainerUiEvent
+    data class OnCheckoutStreetChanged(val value: String) : MainContainerUiEvent
+    data class OnCheckoutHouseChanged(val value: String) : MainContainerUiEvent
+    data class OnCheckoutApartmentChanged(val value: String) : MainContainerUiEvent
     data class OnPaymentMethodSelected(val value: String) : MainContainerUiEvent
     data object OnCheckoutClicked : MainContainerUiEvent
     data object OnEditProfileClicked : MainContainerUiEvent
@@ -29,4 +32,9 @@ sealed interface MainContainerUiEvent : UiEvent {
     data class OnEditProfileAddressChanged(val value: String) : MainContainerUiEvent
     data object OnSaveProfileClicked : MainContainerUiEvent
     data object OnLogoutClicked : MainContainerUiEvent
+    data object OnHomeRetryClicked : MainContainerUiEvent
+    data object OnCatalogRetryClicked : MainContainerUiEvent
+    data object OnCartRetryClicked : MainContainerUiEvent
+    data object OnCatalogLoadMore : MainContainerUiEvent
+    data object OnOrdersLoadMore : MainContainerUiEvent
 }

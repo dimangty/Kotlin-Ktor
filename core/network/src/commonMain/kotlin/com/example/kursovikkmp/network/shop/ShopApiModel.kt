@@ -65,6 +65,7 @@ data class CartItemDto(
     val quantity: Int,
     val priceSnapshot: String,
     val imageUrl: String? = null,
+    val isAvailable: Boolean = true,
 )
 
 @Serializable
@@ -119,6 +120,8 @@ data class OrderDto(
     val paymentId: String? = null,
     val createdAt: String,
     val comment: String? = null,
+    val paymentMethod: String? = null,
+    val deliveryAddress: String? = null,
 )
 
 @Serializable

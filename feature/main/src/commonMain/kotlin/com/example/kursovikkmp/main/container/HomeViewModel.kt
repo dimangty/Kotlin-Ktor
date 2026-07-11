@@ -1,9 +1,17 @@
 package com.example.kursovikkmp.main.container
 
+import com.example.kursovikkmp.home.domain.ShopProduct
+import com.example.kursovikkmp.home.domain.ShopRepository
 import com.example.kursovikkmp.mvvm.BaseViewModel
 
-class HomeViewModel : BaseViewModel<HomeUiEvent, HomeState>(HomeState()) {
+class HomeViewModel(
+    private val shopRepository: ShopRepository,
+) : BaseViewModel<HomeUiEvent, HomeState>(HomeState()) {
     private var onContainerUiEvent: (MainContainerUiEvent) -> Unit = {}
+
+    suspend fun loadHomeData(limit: Int = 4): List<ShopProduct>? {
+        return shopRepository.getPopularProducts(limit = limit)
+    }
 
     fun bind(
         containerState: MainContainerState,

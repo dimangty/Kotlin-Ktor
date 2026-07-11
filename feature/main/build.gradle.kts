@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.androidLibrary)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
+    alias(libs.plugins.detekt)
 }
 
 kotlin {
@@ -33,6 +34,11 @@ kotlin {
             implementation(libs.bundles.nav3)
             implementation(libs.bundles.koin.compose)
             implementation(libs.androidx.lifecycle.viewmodelCompose)
+        }
+        commonTest.dependencies {
+            implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.koin.core)
         }
     }
 }

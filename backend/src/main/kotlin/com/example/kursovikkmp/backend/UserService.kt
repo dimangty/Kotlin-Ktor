@@ -21,10 +21,11 @@ internal class UserService(
             transaction {
                 val existing = UsersTable.selectAll().where { UsersTable.id eq uuidFrom(principal.userId) }.singleOrNull()
                 if (existing != null) {
-                    val isAdminFromToken = principal.roles.contains("admin") || existing[UsersTable.isAdmin]
-                    if (existing[UsersTable.isAdmin] != isAdminFromToken) {
+                    val isAdminFromToken = principal.roles.contains("admin")
+                    val effectiveIsAdmin = isAdminFromToken || existing[UsersTable.isAdmin]
+                    if (existing[UsersTable.isAdmin] != effectiveIsAdmin) {
                         UsersTable.update({ UsersTable.id eq uuidFrom(principal.userId) }) {
-                            it[UsersTable.isAdmin] = isAdminFromToken
+                            it[UsersTable.isAdmin] = effectiveIsAdmin
                         }
                     }
                     existing.toUserRecord()

@@ -32,7 +32,7 @@ internal class ShopStore(
     private val addressService = AddressService()
     private val reviewService = ReviewService()
     private val catalogService = CatalogService()
-    private val searchService = SearchService(catalogService)
+    private val searchService = SearchService(catalogService, OpenSearchClient.instance)
     private val userService = UserService(keycloak, config, sessions)
 
     suspend fun register(request: RegisterRequest): TokenResponse = withContext(Dispatchers.IO) {
@@ -54,34 +54,14 @@ internal class ShopStore(
             try {
                 transaction {
                     val adminFlag = AuthSupport.isAdminEmail(config, email) && !AuthSupport.anyAdminExistsInDb(config)
-                    UsersTable.insert {
-                        it[UsersTable.id] = uuidFrom(realUserId)
-                        it[UsersTable.email] = email
-                        it[UsersTable.passwordHash] = ""
-                        it[UsersTable.fullName] = request.fullName.trim()
-                        it[UsersTable.phone] = request.phone.trim()
-                        it[UsersTable.avatarUrl] = null
-                        it[UsersTable.defaultAddressId] = null
-                        it[UsersTable.isAdmin] = adminFlag
-                        it[UsersTable.createdAt] = nowInstant()
-                    }
+                    insertUser(realUserId, email, "", request.fullName.trim(), request.phone.trim(), adminFlag)
                 }
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
                 val sqlState = (e.cause as? java.sql.SQLException)?.sqlState
                 if (sqlState == "23505") {
                     runCatching {
                         transaction {
-                            UsersTable.insert {
-                                it[UsersTable.id] = uuidFrom(realUserId)
-                                it[UsersTable.email] = email
-                                it[UsersTable.passwordHash] = ""
-                                it[UsersTable.fullName] = request.fullName.trim()
-                                it[UsersTable.phone] = request.phone.trim()
-                                it[UsersTable.avatarUrl] = null
-                                it[UsersTable.defaultAddressId] = null
-                                it[UsersTable.isAdmin] = false
-                                it[UsersTable.createdAt] = nowInstant()
-                            }
+                            insertUser(realUserId, email, "", request.fullName.trim(), request.phone.trim(), false)
                         }
                     }.onFailure {
                         runCatching { kc.deleteKeycloakUser(realUserId) }
@@ -91,7 +71,7 @@ internal class ShopStore(
                 } else {
                     runCatching { kc.deleteKeycloakUser(realUserId) }
                         .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
-                    throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                    throw ApiException(HttpStatusCode.InternalServerError, "DB_ERROR", "Unexpected database error: $sqlState")
                 }
             } catch (e: Exception) {
                 runCatching { kc.deleteKeycloakUser(realUserId) }
@@ -114,17 +94,7 @@ internal class ShopStore(
                 userId = transaction {
                     val newUserId = uuid()
                     val adminFlag = AuthSupport.isAdminEmail(config, email) && !AuthSupport.anyAdminExistsInDb(config)
-                    UsersTable.insert {
-                        it[UsersTable.id] = uuidFrom(newUserId)
-                        it[UsersTable.email] = email
-                        it[UsersTable.passwordHash] = Passwords.hash(request.password)
-                        it[UsersTable.fullName] = request.fullName.trim()
-                        it[UsersTable.phone] = request.phone.trim()
-                        it[UsersTable.avatarUrl] = null
-                        it[UsersTable.defaultAddressId] = null
-                        it[UsersTable.isAdmin] = adminFlag
-                        it[UsersTable.createdAt] = nowInstant()
-                    }
+                    insertUser(newUserId, email, Passwords.hash(request.password), request.fullName.trim(), request.phone.trim(), adminFlag)
                     newUserId
                 }
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
@@ -133,24 +103,14 @@ internal class ShopStore(
                     userId = runCatching {
                         transaction {
                             val newUserId = uuid()
-                            UsersTable.insert {
-                                it[UsersTable.id] = uuidFrom(newUserId)
-                                it[UsersTable.email] = email
-                                it[UsersTable.passwordHash] = Passwords.hash(request.password)
-                                it[UsersTable.fullName] = request.fullName.trim()
-                                it[UsersTable.phone] = request.phone.trim()
-                                it[UsersTable.avatarUrl] = null
-                                it[UsersTable.defaultAddressId] = null
-                                it[UsersTable.isAdmin] = false
-                                it[UsersTable.createdAt] = nowInstant()
-                            }
+                            insertUser(newUserId, email, Passwords.hash(request.password), request.fullName.trim(), request.phone.trim(), false)
                             newUserId
                         }
                     }.getOrElse {
                         throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
                     }
                 } else {
-                    throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+                    throw ApiException(HttpStatusCode.InternalServerError, "DB_ERROR", "Unexpected database error: $sqlState")
                 }
             }
             sessions.issue(userId!!).toResponse(userId!!)
@@ -230,6 +190,14 @@ internal class ShopStore(
 
     suspend fun patchStock(productId: String, delta: Int): ProductDto = catalogService.patchStock(productId, delta)
 
+    suspend fun createProduct(request: CreateProductRequest): ProductDto = catalogService.createProduct(request)
+
+    suspend fun updateProduct(productId: String, request: UpdateProductRequest): ProductDto = catalogService.updateProduct(productId, request)
+
+    suspend fun deleteProduct(productId: String) = catalogService.deleteProduct(productId)
+
+    suspend fun bulkIndexProductsToOpenSearch() = catalogService.bulkIndexToOpenSearch()
+
     suspend fun searchProducts(
         q: String,
         categoryId: String?,
@@ -308,6 +276,20 @@ internal class ShopStore(
         reviewService.createReview(userId, productId, request)
 
     suspend fun deleteReview(user: UserRecord, reviewId: String) = reviewService.deleteReview(user, reviewId)
+
+    private fun insertUser(id: String, email: String, passwordHash: String, fullName: String, phone: String, isAdmin: Boolean) {
+        UsersTable.insert {
+            it[UsersTable.id] = uuidFrom(id)
+            it[UsersTable.email] = email
+            it[UsersTable.passwordHash] = passwordHash
+            it[UsersTable.fullName] = fullName
+            it[UsersTable.phone] = phone
+            it[UsersTable.avatarUrl] = null
+            it[UsersTable.defaultAddressId] = null
+            it[UsersTable.isAdmin] = isAdmin
+            it[UsersTable.createdAt] = nowInstant()
+        }
+    }
 
     private fun requireConfiguredAuthBackend() {
         AuthSupport.requireConfiguredAuthBackend(keycloak, localAuthEnabled)
@@ -425,6 +407,11 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
             priceSnapshot = itemRow[OrderItemsTable.priceSnapshot],
         )
     }
+    val paymentMethod = this[OrdersTable.paymentId]?.let { paymentId ->
+        PaymentsTable.selectAll().where { PaymentsTable.id eq paymentId }
+            .singleOrNull()
+            ?.let { PaymentMethod.valueOf(it[PaymentsTable.method]) }
+    }
     return OrderDto(
         id = orderId.toString(),
         number = this[OrdersTable.number],
@@ -433,7 +420,9 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
         items = items,
         totalAmount = this[OrdersTable.totalAmount],
         deliveryAddressId = this[OrdersTable.deliveryAddressId].toString(),
+        deliveryAddress = this[OrdersTable.deliveryAddressSnapshot],
         paymentId = this[OrdersTable.paymentId]?.toString(),
+        paymentMethod = paymentMethod,
         createdAt = this[OrdersTable.createdAt].toString(),
         comment = this[OrdersTable.comment],
     )
@@ -455,7 +444,16 @@ internal fun List<org.jetbrains.exposed.sql.ResultRow>.toOrderDtos(): List<Order
                 )
             }
         }
+    val paymentIds = mapNotNull { it[OrdersTable.paymentId] }
+    val paymentMethodsById = if (paymentIds.isNotEmpty()) {
+        PaymentsTable.selectAll()
+            .where { PaymentsTable.id inList paymentIds }
+            .associate { it[PaymentsTable.id] to PaymentMethod.valueOf(it[PaymentsTable.method]) }
+    } else {
+        emptyMap()
+    }
     return map { row ->
+        val paymentMethod = row[OrdersTable.paymentId]?.let { paymentMethodsById[it] }
         OrderDto(
             id = row[OrdersTable.id].toString(),
             number = row[OrdersTable.number],
@@ -464,7 +462,9 @@ internal fun List<org.jetbrains.exposed.sql.ResultRow>.toOrderDtos(): List<Order
             items = itemsByOrder[row[OrdersTable.id]] ?: emptyList(),
             totalAmount = row[OrdersTable.totalAmount],
             deliveryAddressId = row[OrdersTable.deliveryAddressId].toString(),
+            deliveryAddress = row[OrdersTable.deliveryAddressSnapshot],
             paymentId = row[OrdersTable.paymentId]?.toString(),
+            paymentMethod = paymentMethod,
             createdAt = row[OrdersTable.createdAt].toString(),
             comment = row[OrdersTable.comment],
         )

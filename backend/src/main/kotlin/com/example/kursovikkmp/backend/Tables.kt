@@ -89,6 +89,7 @@ internal object OrdersTable : Table("orders") {
     val totalAmount = decimal("total_amount", 12, 2)
     val deliveryAddressId = reference("delivery_address_id", AddressesTable.id, onDelete = ReferenceOption.RESTRICT)
     val paymentId = uuid("payment_id").nullable()
+    val deliveryAddressSnapshot = varchar("delivery_address_snapshot", 512).nullable()
     val createdAt = timestamp("created_at")
     val comment = text("comment").nullable()
     override val primaryKey = PrimaryKey(id)

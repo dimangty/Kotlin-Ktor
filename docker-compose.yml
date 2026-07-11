@@ -123,7 +123,7 @@ services:
       - shopkmp-network
 
   opensearch:
-    image: opensearchproject/opensearch:2.11.1
+    image: opensearchproject/opensearch:2.18.0@sha256:0246c8b2d4b494dc7c4776dff472ba765be63a71bd9d8d878ac9c40f573379bb
     container_name: shopkmp-opensearch
     ports:
       - "127.0.0.1:9200:9200"
@@ -172,7 +172,7 @@ services:
       - shopkmp-network
 
   opensearch-dashboards:
-    image: opensearchproject/opensearch-dashboards:2.11.1
+    image: opensearchproject/opensearch-dashboards:2.18.0@sha256:34036c241d306b4cc728a73496809e90e5f8a4d3f8fff0aa3c12eef261772235
     container_name: shopkmp-opensearch-dashboards
     ports:
       - "127.0.0.1:5601:5601"
@@ -188,7 +188,7 @@ services:
       - shopkmp-network
 
   fluent-bit:
-    image: fluent/fluent-bit:3.1
+    image: fluent/fluent-bit:3.1.9@sha256:bdff03dc15a55ab5ef74b3d566c9331b02812957b39b63ef7b6dd345fe2a2e01
     container_name: shopkmp-fluent-bit
     volumes:
       - ./docker/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
