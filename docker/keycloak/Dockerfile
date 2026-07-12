@@ -2,7 +2,7 @@ FROM quay.io/keycloak/keycloak:26.0 AS keycloak
 
 FROM registry.access.redhat.com/ubi9/ubi-minimal:9.5
 
-RUN microdnf install -y curl openssl && microdnf clean all
+RUN microdnf install -y openssl && microdnf clean all
 
 COPY --from=keycloak / /
 

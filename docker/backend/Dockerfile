@@ -6,7 +6,37 @@ FROM gradle:8.14.3-jdk21 AS builder
 
 WORKDIR /workspace
 
-RUN printf 'rootProject.name = "ShopKMP-backend"\ninclude(":backend")\n' > settings.gradle.kts
+RUN printf 'rootProject.name = "ShopKMP-backend"\n\
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")\n\
+\n\
+pluginManagement {\n\
+    repositories {\n\
+        google {\n\
+            mavenContent {\n\
+                includeGroupAndSubgroups("androidx")\n\
+                includeGroupAndSubgroups("com.android")\n\
+                includeGroupAndSubgroups("com.google")\n\
+            }\n\
+        }\n\
+        mavenCentral()\n\
+        gradlePluginPortal()\n\
+    }\n\
+}\n\
+\n\
+dependencyResolutionManagement {\n\
+    repositories {\n\
+        google {\n\
+            mavenContent {\n\
+                includeGroupAndSubgroups("androidx")\n\
+                includeGroupAndSubgroups("com.android")\n\
+                includeGroupAndSubgroups("com.google")\n\
+            }\n\
+        }\n\
+        mavenCentral()\n\
+    }\n\
+}\n\
+\n\
+include(":backend")\n' > settings.gradle.kts
 
 COPY build.gradle.kts .
 COPY gradle.properties .
@@ -14,11 +44,11 @@ COPY gradle/ gradle/
 COPY gradlew gradlew.bat ./
 COPY backend/ backend/
 
-RUN ./gradlew :backend:installDist --no-daemon
+RUN gradle :backend:installDist --no-daemon
 
 FROM eclipse-temurin:21-jre-alpine
 
-RUN apk add --no-cache fontconfig ttf-dejavu
+RUN apk add --no-cache fontconfig ttf-dejavu bash
 
 RUN adduser -D -u 10001 app && \
     mkdir -p /var/log/shopkmp /var/uploads/shopkmp /opt/app && \
