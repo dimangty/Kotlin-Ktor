@@ -8,6 +8,7 @@ import org.jetbrains.exposed.sql.selectAll
 // Преобразование строк Exposed (ResultRow) в доменные записи и DTO.
 // Функции, делающие дополнительные запросы, должны вызываться внутри transaction { }.
 
+/** Конвертирует строку БД в DTO категории. */
 internal fun org.jetbrains.exposed.sql.ResultRow.toCategoryDto(): CategoryDto = CategoryDto(
     id = this[CategoriesTable.id].toString(),
     name = this[CategoriesTable.name],
@@ -16,6 +17,7 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toCategoryDto(): CategoryDto = 
     sortOrder = this[CategoriesTable.sortOrder],
 )
 
+/** Конвертирует строку БД в запись пользователя. */
 internal fun org.jetbrains.exposed.sql.ResultRow.toUserRecord(): UserRecord = UserRecord(
     id = this[UsersTable.id].toString(),
     email = this[UsersTable.email],
@@ -29,8 +31,8 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toUserRecord(): UserRecord = Us
 )
 
 /**
- * Пакетное преобразование строк товаров: изображения и количество отзывов
- * загружаются двумя групповыми запросами, а не по одному на товар (без проблемы N+1).
+ * Пакетная конвертация строк товаров с групповой загрузкой изображений
+ * и количества отзывов (без проблемы N+1).
  */
 internal fun Iterable<org.jetbrains.exposed.sql.ResultRow>.toProductRecords(): List<ProductRecord> {
     val rows = toList()
@@ -65,7 +67,7 @@ internal fun Iterable<org.jetbrains.exposed.sql.ResultRow>.toProductRecords(): L
     }
 }
 
-/** Преобразование одной строки товара (изображения и отзывы — отдельными запросами). */
+/** Конвертирует одну строку товара (изображения и отзывы загружаются отдельными запросами). */
 internal fun org.jetbrains.exposed.sql.ResultRow.toProductRecord(): ProductRecord {
     val productId = this[ProductsTable.id]
     return ProductRecord(
@@ -87,8 +89,10 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toProductRecord(): ProductRecor
     )
 }
 
+/** Конвертирует строку в DTO товара. */
 internal fun org.jetbrains.exposed.sql.ResultRow.toProductDto(): ProductDto = toProductRecord().toDto()
 
+/** Конвертирует строку в запись PIN-кода устройства. */
 internal fun org.jetbrains.exposed.sql.ResultRow.toPinRecord(): DevicePinRecord = DevicePinRecord(
     id = this[DevicePinsTable.id].toString(),
     userId = this[DevicePinsTable.userId].toString(),
@@ -102,6 +106,7 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toPinRecord(): DevicePinRecord 
     lastUsedAt = this[DevicePinsTable.lastUsedAt],
 )
 
+/** Конвертирует строку в DTO адреса. */
 internal fun org.jetbrains.exposed.sql.ResultRow.toAddressDto(): AddressDto = AddressDto(
     id = this[AddressesTable.id].toString(),
     userId = this[AddressesTable.userId].toString(),
@@ -112,6 +117,7 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toAddressDto(): AddressDto = Ad
     comment = this[AddressesTable.comment],
 )
 
+/** Конвертирует строку заказа с загрузкой позиций и платежа. */
 internal fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
     val orderId = this[OrdersTable.id]
     val items = OrderItemsTable.selectAll().where { OrderItemsTable.orderId eq orderId }.map { itemRow ->
@@ -143,7 +149,7 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
     )
 }
 
-/** Пакетное преобразование заказов: позиции и способы оплаты загружаются групповыми запросами. */
+/** Пакетная конвертация заказов: позиции и способы оплаты загружаются групповыми запросами. */
 internal fun List<org.jetbrains.exposed.sql.ResultRow>.toOrderDtos(): List<OrderDto> {
     if (isEmpty()) return emptyList()
     val orderIds = map { it[OrdersTable.id] }
@@ -187,6 +193,7 @@ internal fun List<org.jetbrains.exposed.sql.ResultRow>.toOrderDtos(): List<Order
     }
 }
 
+/** Конвертирует строку платежа в DTO. */
 internal fun org.jetbrains.exposed.sql.ResultRow.toPaymentDto(): PaymentDto = PaymentDto(
     id = this[PaymentsTable.id].toString(),
     orderId = this[PaymentsTable.orderId].toString(),
@@ -196,16 +203,16 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toPaymentDto(): PaymentDto = Pa
     transactionId = this[PaymentsTable.transactionId],
 )
 
-/** Разбор UUID для доверенных значений (из БД); при ошибке бросает IllegalArgumentException. */
+/** Разбор UUID из доверенного источника (БД); при ошибке бросает IllegalArgumentException. */
 internal fun uuidFrom(id: String): java.util.UUID = java.util.UUID.fromString(id)
 
-/** Разбор UUID из пользовательского ввода; при ошибке — 400 INVALID_UUID. */
+/** Разбор UUID из пользовательского ввода (с 400 при ошибке). */
 internal fun parseUuid(id: String): java.util.UUID =
     runCatching { java.util.UUID.fromString(id) }.getOrElse {
         throw ApiException(io.ktor.http.HttpStatusCode.BadRequest, "INVALID_UUID", "Invalid UUID: $id")
     }
 
-/** Публичный URL изображения товара по имени файла. */
+/** Формирует публичный URL изображения товара по имени файла. */
 internal fun productImageUrl(fileName: String): String {
     return "/images/products/$fileName"
 }

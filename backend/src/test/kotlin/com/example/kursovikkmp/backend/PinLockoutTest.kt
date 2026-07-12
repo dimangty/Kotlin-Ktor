@@ -19,22 +19,29 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-// M13: Тесты PIN-блокировок (5 попыток → блокировка, 3 блокировки → удаление)
+/**
+ * Тесты PIN-блокировок: 5 неверных попыток → блокировка,
+ * 3 блокировки → удаление устройства, проверка эндпоинта сессии,
+ * конфликты при создании PIN на занятом устройстве.
+ */
 class PinLockoutTest {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Устанавливает тестовый режим и локальный auth-бэкенд. */
     @BeforeTest
     fun setup() {
         System.setProperty("shopkmp.auth.backend", "local")
         System.setProperty("shopkmp.test", "true")
     }
 
+    /** Очищает системные свойства после теста. */
     @AfterTest
     fun cleanup() {
         System.clearProperty("shopkmp.auth.backend")
         System.clearProperty("shopkmp.test")
     }
 
+    /** Проверяет, что при неверном PIN возвращается 401 с количеством оставшихся попыток в details. */
     @Test
     fun invalidPinReturnsAttemptsLeft() = testApplication {
         application { module() }
@@ -66,6 +73,7 @@ class PinLockoutTest {
         assertNotNull(details["attemptsLeft"])
     }
 
+    /** Проверяет, что после 5 неверных попыток PIN блокируется (423 PIN_LOCKED). */
     @Test
     fun fiveFailedAttemptsLockPin() = testApplication {
         application { module() }
@@ -104,6 +112,7 @@ class PinLockoutTest {
         assertNotNull(details["lockedUntil"])
     }
 
+    /** Проверяет, что GET /auth/session возвращает профиль пользователя, device и cartItemsCount. */
     @Test
     fun sessionEndpointReturnsUserProfile() = testApplication {
         application { module() }
@@ -126,6 +135,7 @@ class PinLockoutTest {
         assertNotNull(sessionBody["cartItemsCount"])
     }
 
+    /** Проверяет, что создание PIN с deviceId другого пользователя возвращает 409 PIN_ALREADY_SET. */
     @Test
     fun createPinSharedDeviceIdReturns409() = testApplication {
         application { module() }
@@ -160,6 +170,7 @@ class PinLockoutTest {
         assertEquals("PIN_ALREADY_SET", body["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что повторное создание PIN тем же пользователем на том же устройстве возвращает 409. */
     @Test
     fun createPinSameUserSameDeviceReturns409() = testApplication {
         application { module() }
@@ -187,6 +198,7 @@ class PinLockoutTest {
         assertEquals("PIN_ALREADY_SET", body["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что запрос сессии без токена возвращает 401. */
     @Test
     fun sessionEndpointReturns401WithoutToken() = testApplication {
         application { module() }
@@ -195,6 +207,7 @@ class PinLockoutTest {
         assertEquals(HttpStatusCode.Unauthorized, session.status)
     }
 
+    /** Отправляет JSON POST-запрос с опциональным Bearer-токеном. */
     private suspend fun io.ktor.client.HttpClient.postJson(
         path: String,
         body: String,
@@ -205,6 +218,7 @@ class PinLockoutTest {
         setBody(body)
     }
 
+    /** Парсит тело HTTP-ответа в JsonElement. */
     private suspend fun io.ktor.client.statement.HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
 }

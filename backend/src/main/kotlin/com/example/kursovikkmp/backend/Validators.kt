@@ -81,16 +81,19 @@ internal fun validatePin(pin: String) {
     }
 }
 
+/** Проверяет, состоит ли PIN из повторяющегося двухцифрового шаблона (например, 1212). */
 private fun isRepeatingTwoDigitPattern(pin: String): Boolean {
     if (pin.length % 2 != 0) return false
     return pin.chunked(2).distinct().size == 1
 }
 
+/** Проверяет, состоит ли PIN из повторяющихся пар одинаковых цифр (например, 1122). */
 private fun isPairedDigitPattern(pin: String): Boolean {
     if (pin.length % 2 != 0) return false
     return pin.chunked(2).all { it.length == 2 && it[0] == it[1] }
 }
 
+/** Проверяет, состоит ли PIN из повторяющегося блока цифр (например, 123123). */
 private fun isRepeatingBlock(pin: String): Boolean {
     for (blockSize in 2..(pin.length / 2)) {
         if (pin.length % blockSize != 0) continue
@@ -102,10 +105,12 @@ private fun isRepeatingBlock(pin: String): Boolean {
     return false
 }
 
+/** Проверяет, является ли PIN монотонной возрастающей или убывающей последовательностью. */
 private fun isLowEntropySequence(pin: String): Boolean {
     return pin.isAscendingSequence() || pin.isDescendingSequence()
 }
 
+/** Проверяет, что строка является возрастающей последовательностью цифр (например, 1234). */
 private fun String.isAscendingSequence(): Boolean {
     for (i in 1 until length) {
         val prev = this[i - 1].digitToInt()
@@ -115,6 +120,7 @@ private fun String.isAscendingSequence(): Boolean {
     return true
 }
 
+/** Проверяет, что строка является убывающей последовательностью цифр (например, 4321). */
 private fun String.isDescendingSequence(): Boolean {
     for (i in 1 until length) {
         val prev = this[i - 1].digitToInt()
@@ -124,6 +130,7 @@ private fun String.isDescendingSequence(): Boolean {
     return true
 }
 
+/** Регулярное выражение для проверки относительного URL аватара: только путь /uploads/... без «..» и «\». */
 internal val avatarUrlRegex = Regex("^/uploads/[A-Za-z0-9._/\\-]+$")
 
 /** Проверяет обязательность и длины полей адреса доставки. */

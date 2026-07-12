@@ -16,9 +16,15 @@ import kotlin.test.Test
 import kotlin.test.assertNotEquals
 import kotlin.test.assertEquals
 
-// M2: при сбое Redis rate limiter должен fallback'нуть на in-memory, а не fail-open.
+// Тесты ограничителя частоты запросов (AuthRateLimiter):
+// проверка fallback на in-memory при недоступности Redis, корректная обработка
+// заголовка X-Forwarded-For (IPv6, цепочки прокси), Redis deny-ветка и исключение
+// GET /auth/pin/devices из-под rate-limit'инга
 class AuthRateLimiterTest {
 
+    /**
+     * Настройка системных свойств для теста rate limiter с недоступным Redis.
+     */
     @BeforeTest
     fun setup() {
         System.setProperty("REDIS_URL", "redis://localhost:1")
@@ -27,6 +33,9 @@ class AuthRateLimiterTest {
         System.setProperty("shopkmp.rateLimit.enabled", "true")
     }
 
+    /**
+     * Очистка системных свойств после выполнения теста.
+     */
     @AfterTest
     fun cleanup() {
         System.clearProperty("REDIS_URL")
@@ -36,6 +45,10 @@ class AuthRateLimiterTest {
         System.clearProperty("shopkmp.rateLimit.enabled")
     }
 
+    /**
+     * Проверяет корректную обработку IPv6-адреса в X-Forwarded-For:
+     * запросы с одного IPv6 лимитируются, с другого — нет.
+     */
     @Test
     fun xffWithIpv6ReturnsIpv6() = testApplication {
         System.setProperty("TRUSTED_PROXIES", "127.0.0.1,0:0:0:0:0:0:0:1,::1,localhost")
@@ -63,6 +76,9 @@ class AuthRateLimiterTest {
         assertEquals(HttpStatusCode.Unauthorized, other.status, "Different IPv6 should not be limited")
     }
 
+    /**
+     * Проверяет извлечение самого правого не-прокси IP из цепочки X-Forwarded-For.
+     */
     @Test
     fun xffChainReturnsRightmostNonProxy() = testApplication {
         System.setProperty("TRUSTED_PROXIES", "10.0.0.1,10.0.0.2,127.0.0.1,0:0:0:0:0:0:0:1,::1,localhost")
@@ -90,6 +106,10 @@ class AuthRateLimiterTest {
         assertEquals(HttpStatusCode.Unauthorized, other.status, "Different client IP should not be limited by previous chain")
     }
 
+    /**
+     * Проверяет, что если X-Forwarded-For содержит только доверенные прокси,
+     * используется remote-адрес.
+     */
     @Test
     fun xffOnlyTrustedProxiesFallsBackToRemote() = testApplication {
         System.setProperty("TRUSTED_PROXIES", "10.0.0.1,10.0.0.2,127.0.0.1,0:0:0:0:0:0:0:1,::1,localhost")
@@ -116,6 +136,10 @@ class AuthRateLimiterTest {
         assertEquals(HttpStatusCode(429, "Too Many Requests"), noXff.status, "Request without XFF from same remote should also be limited (fallback to remote)")
     }
 
+    /**
+     * Проверяет, что при недоступности Redis rate limiter
+     * переключается на in-memory счётчики.
+     */
     @Test
     fun redisFailureFallsBackToInMemoryLimit() = testApplication {
         application { module() }
@@ -137,6 +161,9 @@ class AuthRateLimiterTest {
         assertEquals(HttpStatusCode(429, "Too Many Requests"), responses[limit + 1], "Request over limit should be rate limited")
     }
 
+    /**
+     * Проверяет, что при работающем Redis запросы сверх лимита блокируются.
+     */
     @Test
     fun redisDenyBranchRejectsOverLimit() {
         val dockerAvailable = runCatching {
@@ -175,6 +202,10 @@ class AuthRateLimiterTest {
         }
     }
 
+    /**
+     * Проверяет, что GET /auth/pin/devices не подпадает под ограничение частоты,
+     * даже когда лимит /auth/pin исчерпан.
+     */
     @Test
     fun pinDevicesNotRateLimitedWhenPinEndpointExhausted() = testApplication {
         application { module() }

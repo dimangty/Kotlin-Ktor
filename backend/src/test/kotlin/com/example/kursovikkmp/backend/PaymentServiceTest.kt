@@ -24,9 +24,14 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 
+/**
+ * Тесты обработки платёжных вебхуков: валидация HMAC-подписи,
+ * защита от повторной обработки, смена статусов платежа.
+ */
 class PaymentServiceTest {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Устанавливает тестовый режим и секрет вебхука. */
     @BeforeTest
     fun setUp() {
         System.setProperty("shopkmp.auth.backend", "local")
@@ -34,6 +39,7 @@ class PaymentServiceTest {
         System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
     }
 
+    /** Очищает системные свойства после теста. */
     @AfterTest
     fun tearDown() {
         System.clearProperty("shopkmp.auth.backend")
@@ -41,6 +47,7 @@ class PaymentServiceTest {
         System.clearProperty("PAYMENT_WEBHOOK_SECRET")
     }
 
+    /** Проверяет успешный захват платежа через вебхук с валидной HMAC-подписью. */
     @Test
     fun webhookValidSignatureCapturesPayment() = testApplication {
         application { module() }
@@ -66,6 +73,7 @@ class PaymentServiceTest {
         assertEquals("CAPTURED", payment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что вебхук с невалидной подписью отклоняется с 401 INVALID_SIGNATURE. */
     @Test
     fun webhookInvalidSignatureReturns401() = testApplication {
         application { module() }
@@ -90,6 +98,7 @@ class PaymentServiceTest {
         )
     }
 
+    /** Проверяет, что повторный вебхук с тем же webhookId возвращает 409 ALREADY_PROCESSED. */
     @Test
     fun webhookReplayReturns409Conflict() = testApplication {
         application { module() }
@@ -125,6 +134,7 @@ class PaymentServiceTest {
         )
     }
 
+    /** Проверяет, что вебхук для несуществующего платежа возвращает 404 PAYMENT_NOT_FOUND. */
     @Test
     fun webhookNonExistentPaymentReturns404() = testApplication {
         application { module() }
@@ -149,6 +159,7 @@ class PaymentServiceTest {
         )
     }
 
+    /** Проверяет, что вебхук на платёж в статусе PENDING возвращает 409 INVALID_PAYMENT_STATUS. */
     @Test
     fun webhookOnPendingPaymentReturns409() = testApplication {
         application { module() }
@@ -183,6 +194,7 @@ class PaymentServiceTest {
         )
     }
 
+    /** Проверяет, что вебхук со статусом FAILED переводит платёж в FAILED. */
     @Test
     fun webhookFailedStatusTransitionsToFailed() = testApplication {
         application { module() }
@@ -208,6 +220,7 @@ class PaymentServiceTest {
         assertEquals("FAILED", payment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
     }
 
+    /** Регистрирует пользователя и возвращает access-токен. */
     private suspend fun HttpClient.registerAndGetToken(email: String): String {
         val response = postJson(
             "/api/v1/auth/register",
@@ -219,6 +232,7 @@ class PaymentServiceTest {
         return token
     }
 
+    /** Создаёт адрес доставки и возвращает его id. */
     private suspend fun HttpClient.createAddress(token: String): String {
         val response = postJson(
             "/api/v1/addresses",
@@ -231,6 +245,7 @@ class PaymentServiceTest {
         return id
     }
 
+    /** Добавляет тестовый товар в корзину. */
     private suspend fun HttpClient.addToCart(token: String) {
         postJson(
             "/api/v1/cart/items",
@@ -239,6 +254,7 @@ class PaymentServiceTest {
         )
     }
 
+    /** Создаёт заказ, подтверждает платёж до AUTHORIZED и возвращает paymentId. */
     private suspend fun HttpClient.createAuthorizedPayment(token: String): String {
         val addressId = createAddress(token)
         addToCart(token)
@@ -257,6 +273,7 @@ class PaymentServiceTest {
         return paymentId
     }
 
+    /** Отправляет JSON POST-запрос с опциональным Bearer-токеном. */
     private suspend fun HttpClient.postJson(
         path: String,
         body: String,
@@ -267,9 +284,11 @@ class PaymentServiceTest {
         setBody(body)
     }
 
+    /** Парсит тело HTTP-ответа в JsonElement. */
     private suspend fun HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
 
+    /** Вычисляет HMAC-SHA256 подпись в hex-формате. */
     private fun hmacHex(secret: String, body: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))

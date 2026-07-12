@@ -500,6 +500,7 @@ private suspend fun validateWebhookSignature(call: ApplicationCall, body: String
     return webhookId
 }
 
+/** Вычисляет HMAC-SHA256 от переданного тела с заданным секретом и возвращает hex-строку. */
 private fun hmacSha256Hex(secret: String, body: String): String {
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))

@@ -14,10 +14,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 
+/**
+ * Тесты проверки JWT-подписи для [KeycloakAuthBackend].
+ * Проверяют отклонение поддельных токенов и принятие легитимных.
+ */
 class KeycloakAuthBackendSignatureTest {
 
     private data class KeyPair(val public: RSAPublicKey, val private: RSAPrivateKey)
 
+    /** Генерирует RSA-ключевую пару для тестовой подписи/верификации JWT. */
     private fun generateRsaKeyPair(keySize: Int = 2048): KeyPair {
         val gen = KeyPairGenerator.getInstance("RSA")
         gen.initialize(keySize)
@@ -25,6 +30,7 @@ class KeycloakAuthBackendSignatureTest {
         return KeyPair(pair.public as RSAPublicKey, pair.private as RSAPrivateKey)
     }
 
+    /** Создаёт RSAKeyProvider, возвращающий заданный публичный ключ по keyId. */
     private fun rsaKeyProvider(keyId: String, publicKey: RSAPublicKey): RSAKeyProvider =
         object : RSAKeyProvider {
             override fun getPublicKeyById(id: String): RSAPublicKey {
@@ -35,6 +41,7 @@ class KeycloakAuthBackendSignatureTest {
             override fun getPrivateKeyId(): String? = null
         }
 
+    /** Подписывает JWT (RS256) с заданными claims для тестов. */
     private fun signJwt(
         privateKey: RSAPrivateKey,
         publicKey: RSAPublicKey,
@@ -55,6 +62,7 @@ class KeycloakAuthBackendSignatureTest {
         return builder.sign(algorithm)
     }
 
+    /** Проверяет, что токен, подписанный чужим ключом, отклоняется с 401 INVALID_TOKEN. */
     @Test
     fun forgedTokenWithWrongSignatureRejected() = runBlocking {
         val legitKeys = generateRsaKeyPair()
@@ -84,6 +92,7 @@ class KeycloakAuthBackendSignatureTest {
         assertEquals("INVALID_TOKEN", exception.code)
     }
 
+    /** Проверяет, что токен с корректной подписью принимается и возвращает правильный principal. */
     @Test
     fun legitimateTokenWithValidSignatureAccepted() = runBlocking {
         val keys = generateRsaKeyPair()

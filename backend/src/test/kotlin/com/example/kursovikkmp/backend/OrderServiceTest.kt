@@ -19,23 +19,29 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-// M4: Idempotency-Key скоупирован по (key, user_id, endpoint); один и тот же
-// ключ от разных пользователей не вызывает коллизию — оба запроса успешны (201).
+/**
+ * Тесты идемпотентности заказов: ключ Idempotency-Key скоупирован
+ * по (key, user_id, endpoint). Один и тот же ключ от разных
+ * пользователей не вызывает коллизию — оба запроса успешны (201).
+ */
 class OrderServiceTest {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Устанавливает тестовый режим и локальный auth-бэкенд. */
     @BeforeTest
     fun setUp() {
         System.setProperty("shopkmp.auth.backend", "local")
         System.setProperty("shopkmp.test", "true")
     }
 
+    /** Очищает системные свойства после теста. */
     @AfterTest
     fun tearDown() {
         System.clearProperty("shopkmp.auth.backend")
         System.clearProperty("shopkmp.test")
     }
 
+    /** Проверяет, что один и тот же Idempotency-Key от разных пользователей создаёт оба заказа (без коллизии). */
     @Test
     fun orderIdempotencyKeyConflictWithOtherUserReturns201() = testApplication {
         application { module() }
@@ -65,6 +71,7 @@ class OrderServiceTest {
         assertEquals(HttpStatusCode.Created, orderB.status)
     }
 
+    /** Регистрирует пользователя и возвращает access-токен. */
     private suspend fun registerUserAndGetToken(client: HttpClient, email: String): String {
         val response = client.postJson("/api/v1/auth/register", """{"email":"$email","password":"S3cret!pass","fullName":"M1 Test","phone":"+79130000700"}""")
         assertEquals(HttpStatusCode.Created, response.status)
@@ -73,6 +80,7 @@ class OrderServiceTest {
         return token
     }
 
+    /** Отправляет JSON POST-запрос с опциональным Bearer-токеном и Idempotency-Key. */
     private suspend fun HttpClient.postJson(
         path: String,
         body: String,
@@ -85,6 +93,7 @@ class OrderServiceTest {
         setBody(body)
     }
 
+    /** Парсит тело HTTP-ответа в JsonElement. */
     private suspend fun HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
 }

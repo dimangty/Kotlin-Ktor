@@ -1,16 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Конфигурация логирования Logback для ShopKMP backend:
+     CONSOLE — текстовые логи в stdout,
+     APP_JSON — структурированные JSON-логи в файл с traceId для трассировки запросов -->
 <configuration>
+    <!-- Appender вывода в консоль: время, поток, уровень, логгер, сообщение -->
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
+    <!-- Appender записи в JSON-файл с traceId для ELK-стека / централизованного сбора логов -->
     <appender name="APP_JSON" class="ch.qos.logback.core.FileAppender">
         <file>/var/log/shopkmp/shopkmp.app.log</file>
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+            <!-- Включаем traceId из MDC в каждую JSON-запись лога -->
             <includeMdcKeyName>traceId</includeMdcKeyName>
         </encoder>
     </appender>
+    <!-- Корневой уровень логирования: INFO и выше -->
     <root level="INFO">
         <appender-ref ref="CONSOLE"/>
         <appender-ref ref="APP_JSON"/>

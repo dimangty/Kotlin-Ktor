@@ -25,15 +25,21 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 
+/**
+ * Тесты сервиса корзины: добавление товаров, обработка неактивных товаров,
+ * конкурентное объединение количества одного товара.
+ */
 class CartServiceTest {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Устанавливает тестовый режим и локальный auth-бэкенд. */
     @BeforeTest
     fun setUp() {
         System.setProperty("shopkmp.auth.backend", "local")
         System.setProperty("shopkmp.test", "true")
     }
 
+    /** Очищает системные свойства после теста. */
     @AfterTest
     fun tearDown() {
         System.clearProperty("shopkmp.auth.backend")
@@ -41,6 +47,7 @@ class CartServiceTest {
         System.clearProperty("shopkmp.admin.emails")
     }
 
+    /** Проверяет базовое добавление товара в корзину и корректность ответа. */
     @Test
     fun addCartItemBasic() = testApplication {
         application { module() }
@@ -61,6 +68,7 @@ class CartServiceTest {
         assertEquals(productId, items[0].jsonObject["productId"]?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что добавление неактивного товара возвращает PRODUCT_INACTIVE. */
     @Test
     fun addCartItemInactiveProductReturnsError() {
         System.setProperty("shopkmp.admin.emails", "cart-admin@example.com")
@@ -90,6 +98,7 @@ class CartServiceTest {
         }
     }
 
+    /** Проверяет, что конкурентное добавление одного товара суммирует количество, а не дублирует позиции. */
     @Test
     fun addCartItemConcurrentSameProductMergesQuantity() = testApplication {
         application { module() }
@@ -119,6 +128,7 @@ class CartServiceTest {
             "Expected total quantity $N after $N concurrent additions")
     }
 
+    /** Регистрирует пользователя с указанным email и возвращает access-токен. */
     private suspend fun HttpClient.registerAndGetToken(email: String): String {
         val response = postJson(
             "/api/v1/auth/register",
@@ -130,6 +140,7 @@ class CartServiceTest {
         return token
     }
 
+    /** Отправляет JSON POST-запрос с опциональным Bearer-токеном. */
     private suspend fun HttpClient.postJson(
         path: String,
         body: String,
@@ -140,6 +151,7 @@ class CartServiceTest {
         setBody(body)
     }
 
+    /** Отправляет JSON PUT-запрос с опциональным Bearer-токеном. */
     private suspend fun HttpClient.putJson(
         path: String,
         body: String,
@@ -150,6 +162,7 @@ class CartServiceTest {
         setBody(body)
     }
 
+    /** Парсит тело HTTP-ответа в JsonElement. */
     private suspend fun HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
 }

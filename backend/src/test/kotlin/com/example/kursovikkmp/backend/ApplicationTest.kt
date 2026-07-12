@@ -36,6 +36,16 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
+/**
+ * Интеграционные тесты всего backend API интернет-магазина.
+ *
+ * Проверяют полный сквозной сценарий: регистрация, аутентификация (пароль + PIN),
+ * работа с корзиной (включая идемпотентность), создание заказов, оплата картой и
+ * наложенным платежом, вебхуки платёжного шлюза, изменение статусов заказов
+ * администратором, отмена заказов с возвратом товара на склад и рефандом,
+ * загрузка и валидация аватаров, отзывы к товарам, а также защиту от
+ * SQL-инъекций и проверку прав доступа.
+ */
 class ApplicationTest {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -52,6 +62,7 @@ class ApplicationTest {
         System.clearProperty("shopkmp.test")
     }
 
+    /** Проверяет, что публичные эндпоинты (health, категории, товары, изображения) отдают предзаполненные данные. */
     @Test
     fun publicCatalogEndpointsReturnSeededData() = testApplication {
         application { module() }
@@ -80,6 +91,7 @@ class ApplicationTest {
         assertEquals(ContentType.Image.PNG.toString(), productImage.headers[HttpHeaders.ContentType]?.substringBefore(";"))
     }
 
+    /** Проверяет, что запрос несуществующего изображения товара возвращает 404. */
     @Test
     fun unknownProductImageReturns404() = testApplication {
         application { module() }
@@ -88,6 +100,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.NotFound, nonexistent.status)
     }
 
+    /** Проверяет полный пользовательский сценарий: регистрация → PIN-аутентификация → добавление адреса → корзина → заказ → подтверждение оплаты. */
     @Test
     fun userCanRegisterUsePinCreateOrderAndConfirmPayment() = testApplication {
         application { module() }
@@ -162,6 +175,7 @@ class ApplicationTest {
         assertEquals("AUTHORIZED", payment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что повторное добавление того же товара в корзину суммирует количество, а не создаёт дубликат. */
     @Test
     fun addingSameProductToCartTwiceSumsQuantity() = testApplication {
         application { module() }
@@ -193,6 +207,7 @@ class ApplicationTest {
         assertEquals(3, items[0].jsonObject["quantity"]?.jsonPrimitive?.content?.toInt())
     }
 
+    /** Проверяет идемпотентность корзины: повторный запрос с тем же Idempotency-Key возвращает идентичный результат и не изменяет количество. */
     @Test
     fun cartIdempotencyKeyReplaysSameResult() = testApplication {
         application { module() }
@@ -234,6 +249,7 @@ class ApplicationTest {
         assertEquals(1, items[0].jsonObject["quantity"]?.jsonPrimitive?.content?.toInt())
     }
 
+    /** Проверяет, что заказ использует скидочную цену товара как priceSnapshot, а не полную цену. */
     @Test
     fun orderUsesDiscountPriceFromForUpdateSnapshot() = testApplication {
         application { module() }
@@ -276,6 +292,7 @@ class ApplicationTest {
         assertEquals("3490", items[0].jsonObject["priceSnapshot"]?.jsonPrimitive?.content)
     }
 
+    /** Проверяет защиту эндпоинтов: неавторизованные запросы получают 401, не-админ не может менять склад, админ — может. */
     @Test
     fun protectedEndpointsRejectMissingBearerTokenAndAdminRoutesCheckRole() = testApplication {
         System.setProperty("shopkmp.admin.emails", "admin@example.com")
@@ -329,6 +346,7 @@ class ApplicationTest {
         assertEquals(17, stock.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toInt())
     }
 
+    /** Проверяет, что повторная регистрация с уже занятым email возвращает 409 EMAIL_ALREADY_EXISTS. */
     @Test
     fun registrationDuplicateEmailReturns409() = testApplication {
         application { module() }
@@ -345,6 +363,7 @@ class ApplicationTest {
         assertEquals("EMAIL_ALREADY_EXISTS", conflict.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет валидацию подписи вебхуков платёжного шлюза: корректная подпись принимается, повтор — 409, неверная — 401. */
     @Test
     fun webhookSignatureValidation() = testApplication {
         System.setProperty("shopkmp.admin.emails", "admin@example.com")
@@ -352,6 +371,7 @@ class ApplicationTest {
         try {
             application { module() }
 
+            // Создаём пользователя, адрес, заказ и подтверждаем оплату
             val register = client.postJson(
                 "/api/v1/auth/register",
                 """{"email":"whuser@example.com","password":"S3cret!pass","fullName":"Webhook User","phone":"+79130000203"}""",
@@ -382,12 +402,14 @@ class ApplicationTest {
 
             client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
 
+            // Подготавливаем подписанный payload для вебхука
             val body = """{"paymentId":"$paymentId","status":"CAPTURED","transactionId":"tx-1"}"""
             val timestamp = Instant.now().epochSecond
             val webhookId = "wh-id-1"
             val signedPayload = "$timestamp:$webhookId:$body"
             val signature = hmacHex("test_webhook_secret", signedPayload)
 
+            // Корректная подпись — 204 NoContent
             val valid = client.post("/api/v1/payments/webhook") {
                 contentType(ContentType.Application.Json)
                 header("X-Webhook-Timestamp", timestamp.toString())
@@ -397,6 +419,7 @@ class ApplicationTest {
             }
             assertEquals(HttpStatusCode.NoContent, valid.status)
 
+            // Повторный вебхук с тем же id — 409 ALREADY_PROCESSED
             val replay = client.post("/api/v1/payments/webhook") {
                 contentType(ContentType.Application.Json)
                 header("X-Webhook-Timestamp", timestamp.toString())
@@ -407,6 +430,7 @@ class ApplicationTest {
             assertEquals(HttpStatusCode.Conflict, replay.status)
             assertEquals("ALREADY_PROCESSED", replay.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
 
+            // Неверная подпись — 401 INVALID_SIGNATURE
             val wrongSig = client.post("/api/v1/payments/webhook") {
                 contentType(ContentType.Application.Json)
                 header("X-Webhook-Timestamp", timestamp.toString())
@@ -422,6 +446,7 @@ class ApplicationTest {
         System.clearProperty("shopkmp.admin.emails")
     }
 
+    /** Проверяет, что повторный вызов подтверждения оплаты возвращает 409 INVALID_PAYMENT_STATUS. */
     @Test
     fun repeatedConfirmReturns409() = testApplication {
         application { module() }
@@ -454,6 +479,7 @@ class ApplicationTest {
         assertEquals("INVALID_PAYMENT_STATUS", second.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что refund несуществующего платежа возвращает 404 PAYMENT_NOT_FOUND. */
     @Test
     fun refundNonExistentPaymentReturns404() = testApplication {
         System.setProperty("shopkmp.admin.emails", "admin404@example.com")
@@ -472,6 +498,7 @@ class ApplicationTest {
         System.clearProperty("shopkmp.admin.emails")
     }
 
+    /** Проверяет, что refund платежа в статусе PENDING возвращает 409 INVALID_PAYMENT_STATUS. */
     @Test
     fun refundPendingPaymentReturns409() = testApplication {
         System.setProperty("shopkmp.admin.emails", "admin409@example.com")
@@ -505,6 +532,7 @@ class ApplicationTest {
         System.clearProperty("shopkmp.admin.emails")
     }
 
+    /** Проверяет, что вебхук на платёж в статусе PENDING (без confirm) возвращает 409 INVALID_PAYMENT_STATUS. */
     @Test
     fun webhookOnPendingPaymentReturns409() = testApplication {
         System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
@@ -525,7 +553,7 @@ class ApplicationTest {
             val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
             val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
             assertNotNull(paymentId)
-            // No confirm — payment is PENDING
+            // Платёж не подтверждён — статус PENDING
 
             val body = """{"paymentId":"$paymentId","status":"CAPTURED","transactionId":"tx-whp"}"""
             val timestamp = Instant.now().epochSecond
@@ -547,6 +575,7 @@ class ApplicationTest {
         }
     }
 
+    /** Проверяет, что вебхук на несуществующий платёж НЕ кеширует nonce — повторная попытка снова возвращает 404, а не 409. */
     @Test
     fun webhookRetryAfterNonExistentPaymentSucceeds() = testApplication {
         System.setProperty("PAYMENT_WEBHOOK_SECRET", "test_webhook_secret")
@@ -586,6 +615,7 @@ class ApplicationTest {
         }
     }
 
+    /** Проверяет, что обновление профиля с некорректным номером телефона возвращает 400 VALIDATION_ERROR. */
     @Test
     fun updateProfileRejectsInvalidPhone() = testApplication {
         application { module() }
@@ -605,6 +635,7 @@ class ApplicationTest {
         assertEquals("VALIDATION_ERROR", badPut.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет загрузку аватара через multipart: URL доступен владельцу, возвращает image/png, без авторизации — 401. */
     @Test
     fun avatarUploadReturnsWorkingUrl() = testApplication {
         application { module() }
@@ -650,6 +681,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.Unauthorized, fetchNoAuth.status)
     }
 
+    /** Проверяет, что загрузка не-изображения как аватара возвращает 415 INVALID_FILE_TYPE. */
     @Test
     fun avatarUploadRejectsInvalidImageFormat() = testApplication {
         application { module() }
@@ -672,6 +704,7 @@ class ApplicationTest {
         assertEquals("INVALID_FILE_TYPE", uploadResp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что загрузка слишком большого файла (>5MB) как аватара возвращает 413 PayloadTooLarge. */
     @Test
     fun avatarUploadRejectsLargeFile() = testApplication {
         application { module() }
@@ -693,6 +726,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.PayloadTooLarge, uploadResp.status)
     }
 
+    /** Проверяет полный жизненный цикл заказа: оплата → вебхук → смена статусов админом (ASSEMBLING → DELIVERING → COMPLETED) → отзыв. */
     @Test
     fun orderStatusTransitionAndReviewFlow() = testApplication {
         System.setProperty("shopkmp.admin.emails", "orderadmin@example.com")
@@ -718,6 +752,7 @@ class ApplicationTest {
             val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
             assertNotNull(addressId)
 
+            // Создаём заказ, подтверждаем оплату, отправляем вебхук CAPTURED
             val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
             client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", userToken)
             val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", userToken)
@@ -726,8 +761,10 @@ class ApplicationTest {
             assertNotNull(orderId)
             assertNotNull(paymentId)
 
+            // Подтверждение оплаты → AUTHORIZED
             client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(userToken) }
 
+            // Вебхук от платёжного шлюза → CAPTURED → статус заказа PAID
             val webhookBody = """{"paymentId":"$paymentId","status":"CAPTURED","transactionId":"tx-review"}"""
             val timestamp = Instant.now().epochSecond
             val webhookId = "wh-review-test"
@@ -745,27 +782,34 @@ class ApplicationTest {
             val orderAfterPaid = client.get("/api/v1/orders/$orderId") { bearerAuth(userToken) }
             assertEquals("PAID", orderAfterPaid.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
 
+            // Не-админ не может менять статус заказа
             val nonAdminTransition = client.postJson("/api/v1/orders/$orderId/status", """{"status":"ASSEMBLING"}""", userToken)
             assertEquals(HttpStatusCode.Forbidden, nonAdminTransition.status)
 
+            // Админ переводит заказ: PAID → ASSEMBLING
             val transition1 = client.postJson("/api/v1/orders/$orderId/status", """{"status":"ASSEMBLING"}""", adminToken)
             assertEquals(HttpStatusCode.OK, transition1.status)
             assertEquals("ASSEMBLING", transition1.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
 
+            // Пропуск статуса (ASSEMBLING → COMPLETED, минуя DELIVERING) запрещён
             val invalidTransition = client.postJson("/api/v1/orders/$orderId/status", """{"status":"COMPLETED"}""", adminToken)
             assertEquals(HttpStatusCode.Conflict, invalidTransition.status)
             assertEquals("INVALID_STATUS_TRANSITION", invalidTransition.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
 
+            // ASSEMBLING → DELIVERING
             val transition2 = client.postJson("/api/v1/orders/$orderId/status", """{"status":"DELIVERING"}""", adminToken)
             assertEquals(HttpStatusCode.OK, transition2.status)
 
+            // DELIVERING → COMPLETED
             val transition3 = client.postJson("/api/v1/orders/$orderId/status", """{"status":"COMPLETED"}""", adminToken)
             assertEquals(HttpStatusCode.OK, transition3.status)
             assertEquals("COMPLETED", transition3.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
 
+            // Несуществующий заказ → 404
             val nonExistent = client.postJson("/api/v1/orders/99999999-9999-9999-9999-999999999999/status", """{"status":"ASSEMBLING"}""", adminToken)
             assertEquals(HttpStatusCode.NotFound, nonExistent.status)
 
+            // Пользователь оставляет отзыв после получения заказа
             val review = client.postJson("/api/v1/products/$productId/reviews", """{"rating":5,"text":"Great product!"}""", userToken)
             assertEquals(HttpStatusCode.Created, review.status)
             assertEquals(5, review.bodyJson().jsonObject["rating"]?.jsonPrimitive?.content?.toInt())
@@ -775,6 +819,7 @@ class ApplicationTest {
         }
     }
 
+    /** Проверяет, что слабые пароли (короткие, только буквы, только цифры, словарные) отклоняются с 400 VALIDATION_ERROR. */
     @Test
     fun passwordValidationRejectsWeakPasswords() = testApplication {
         application { module() }
@@ -811,6 +856,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.Created, valid.status)
     }
 
+    /** Проверяет жизненный цикл рейтинга товара: создание отзыва обновляет рейтинг, удаление — сбрасывает в null. */
     @Test
     fun ratingIsNullWhenNoReviewsAndUpdatesOnDelete() = testApplication {
         System.setProperty("shopkmp.admin.emails", "ratingadmin@example.com")
@@ -830,6 +876,7 @@ class ApplicationTest {
             assertEquals(HttpStatusCode.OK, product.status)
             assertEquals(true, product.bodyJson().jsonObject["rating"]?.jsonPrimitive?.content != null)
 
+            // Создаём пользователя, оформляем заказ и завершаем его
             val reviewerRegister = client.postJson(
                 "/api/v1/auth/register",
                 """{"email":"raterating@example.com","password":"S3cret!pass","fullName":"Rater","phone":"+79130000921"}""",
@@ -863,6 +910,7 @@ class ApplicationTest {
             client.postJson("/api/v1/orders/$orderId/status", """{"status":"DELIVERING"}""", adminToken)
             client.postJson("/api/v1/orders/$orderId/status", """{"status":"COMPLETED"}""", adminToken)
 
+            // Создаём отзыв — рейтинг товара должен стать числовым
             val reviewResp = client.postJson("/api/v1/products/$productId/reviews", """{"rating":5,"text":"Nice"}""", reviewerToken)
             assertEquals(HttpStatusCode.Created, reviewResp.status)
             val reviewId = reviewResp.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
@@ -872,6 +920,7 @@ class ApplicationTest {
             val ratingAfter = afterCreate.bodyJson().jsonObject["rating"]?.jsonPrimitive?.content
             assertTrue(ratingAfter != null && ratingAfter.toDoubleOrNull() != null)
 
+            // Удаляем отзыв — рейтинг должен сброситься в null
             val deleteResp = client.delete("/api/v1/reviews/$reviewId") { bearerAuth(reviewerToken) }
             assertEquals(HttpStatusCode.NoContent, deleteResp.status)
 
@@ -884,6 +933,7 @@ class ApplicationTest {
         }
     }
 
+    /** Собирает multipart/form-data тело запроса из заголовка, данных и футера с указанным boundary. */
     private fun buildMultipartBody(boundary: String, fieldName: String, fileName: String, contentType: String, data: ByteArray): ByteArray {
         val sb = StringBuilder()
         sb.append("--$boundary\r\n")
@@ -898,6 +948,7 @@ class ApplicationTest {
         return result
     }
 
+    /** Выполняет HTTP POST с JSON-телом и опциональным Bearer-токеном. */
     private suspend fun io.ktor.client.HttpClient.postJson(
         path: String,
         body: String,
@@ -908,6 +959,7 @@ class ApplicationTest {
         setBody(body)
     }
 
+    /** Выполняет HTTP PATCH с JSON-телом и обязательным Bearer-токеном. */
     private suspend fun io.ktor.client.HttpClient.patchJson(
         path: String,
         body: String,
@@ -918,9 +970,11 @@ class ApplicationTest {
         setBody(body)
     }
 
+    /** Парсит тело HTTP-ответа как JSON-элемент. */
     private suspend fun io.ktor.client.statement.HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
 
+    /** Проверяет сценарий наложенного платежа: confirm → CAPTURED → PAID → отмена → CANCELLED + REFUNDED. */
     @Test
     fun onDeliveryOrderReachesPaidOnConfirmAndCanBeCancelled() = testApplication {
         application { module() }
@@ -964,6 +1018,7 @@ class ApplicationTest {
         assertEquals("REFUNDED", payment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что установка аватара по JSON с внешним URL (https://...) отклоняется с INVALID_AVATAR_URL. */
     @Test
     fun avatarJsonUrlRejectsExternalUrl() = testApplication {
         application { module() }
@@ -983,6 +1038,7 @@ class ApplicationTest {
         assertEquals("INVALID_AVATAR_URL", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что установка аватара по JSON с path traversal (/../) отклоняется с INVALID_AVATAR_URL. */
     @Test
     fun avatarJsonUrlRejectsTraversal() = testApplication {
         application { module() }
@@ -1002,6 +1058,7 @@ class ApplicationTest {
         assertEquals("INVALID_AVATAR_URL", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что установка аватара по JSON с javascript: URL отклоняется. */
     @Test
     fun avatarJsonUrlRejectsJavascriptScheme() = testApplication {
         application { module() }
@@ -1020,6 +1077,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.BadRequest, resp.status)
     }
 
+    /** Проверяет, что установка аватара по JSON с относительным путём /uploads/users/{userId}/... принимается. */
     @Test
     fun avatarJsonUrlAcceptsRelativeUploads() = testApplication {
         application { module() }
@@ -1043,6 +1101,7 @@ class ApplicationTest {
         assertEquals("/uploads/users/$userId/avatar.png", resp.bodyJson().jsonObject["avatarUrl"]?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что повторное создание заказа (без пополнения корзины) возвращает 400 CART_IS_EMPTY. */
     @Test
     fun secondCreateOrderReturnsCartIsEmpty() = testApplication {
         application { module() }
@@ -1066,6 +1125,7 @@ class ApplicationTest {
         assertEquals("CART_IS_EMPTY", order2.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что priceSnapshot в корзине сохраняется при изменении количества товара. */
     @Test
     fun cartPreservesPriceSnapshot() = testApplication {
         application { module() }
@@ -1092,6 +1152,7 @@ class ApplicationTest {
         assertEquals("3490", snapshot2)
     }
 
+    /** Проверяет, что Passwords.hash использует Argon2id (выход без двоеточия, verify работает). */
     @Test
     fun passwordHashIsArgon2id() {
         val hash = Passwords.hash("S3cret!pass")
@@ -1100,6 +1161,7 @@ class ApplicationTest {
         assertTrue(!Passwords.verify("WrongPass1", hash))
     }
 
+    /** Проверяет обратную совместимость Passwords.verify с устаревшими PBKDF2-хешами (формат salt:hash). */
     @Test
     fun passwordVerifyBackwardCompatPbkdf2() {
         val salt = java.security.SecureRandom().run {
@@ -1117,6 +1179,7 @@ class ApplicationTest {
         assertTrue(!Passwords.verify("WrongPW01", legacyPbkdf))
     }
 
+    /** Проверяет, что confirm оплаты картой переводит платёж в AUTHORIZED, заказ остаётся CREATED, и возвращается paymentUrl. */
     @Test
     fun cardConfirmPaymentSetsAuthorizedAndOrderStaysCreated() = testApplication {
         application { module() }
@@ -1152,6 +1215,7 @@ class ApplicationTest {
         assertEquals("AUTHORIZED", getPayment.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что повторный confirm уже AUTHORIZED платежа возвращает 409 INVALID_PAYMENT_STATUS. */
     @Test
     fun confirmPaymentOnAlreadyAuthorizedReturns409() = testApplication {
         application { module() }
@@ -1178,6 +1242,7 @@ class ApplicationTest {
         assertEquals("INVALID_PAYMENT_STATUS", confirm2.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что добавление в корзину количества, превышающего остаток, возвращает 409 OUT_OF_STOCK. */
     @Test
     fun addCartItemExceedingStockReturns409() = testApplication {
         application { module() }
@@ -1194,6 +1259,7 @@ class ApplicationTest {
         assertEquals("OUT_OF_STOCK", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что добавление в корзину несуществующего товара возвращает 404 PRODUCT_NOT_FOUND. */
     @Test
     fun addCartItemNonExistentProductReturns404() = testApplication {
         application { module() }
@@ -1211,6 +1277,7 @@ class ApplicationTest {
         assertEquals("PRODUCT_NOT_FOUND", resp.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что удаление адреса, используемого активным заказом, возвращает 409 ADDRESS_IN_USE. */
     @Test
     fun deleteAddressUsedByActiveOrderReturns409() = testApplication {
         application { module() }
@@ -1234,6 +1301,7 @@ class ApplicationTest {
         assertEquals("ADDRESS_IN_USE", delete.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что чужой пользователь не может получить доступ к адресу (PUT/DELETE возвращают 404 ADDRESS_NOT_FOUND). */
     @Test
     fun foreignUserPutDeleteAddressReturns404() = testApplication {
         application { module() }
@@ -1269,6 +1337,7 @@ class ApplicationTest {
         assertEquals("ADDRESS_NOT_FOUND", deleteForeign.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
     }
 
+    /** Проверяет, что отмена заказа возвращает товар на склад (stock до и после совпадает). */
     @Test
     fun cancelOrderReturnsStock() = testApplication {
         application { module() }
@@ -1299,6 +1368,7 @@ class ApplicationTest {
         assertEquals(stockBefore, stockAfter)
     }
 
+    /** Проверяет валидацию переходов статусов заказа: не-админ → 403, пропуск статуса → 409 INVALID_STATUS_TRANSITION. */
     @Test
     fun orderStatusTransitionsRejectInvalidMoves() = testApplication {
         System.setProperty("shopkmp.admin.emails", "admin@shopkmp.local")
@@ -1320,6 +1390,7 @@ class ApplicationTest {
         val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
         assertNotNull(addressId)
 
+        // Создаём заказ с ON_DELIVERY, confirm → PAID
         client.postJson("/api/v1/cart/items", """{"productId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","quantity":1}""", userToken)
         val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"ON_DELIVERY"}""", userToken)
         val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
@@ -1329,6 +1400,7 @@ class ApplicationTest {
 
         client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(userToken) }
 
+        // Не-админ → 403
         val nonAdminAttempt = client.post("/api/v1/orders/$orderId/status") {
             contentType(ContentType.Application.Json)
             bearerAuth(userToken)
@@ -1336,6 +1408,7 @@ class ApplicationTest {
         }
         assertEquals(HttpStatusCode.Forbidden, nonAdminAttempt.status)
 
+        // Админ: корректный переход PAID → ASSEMBLING
         val validTransition = client.post("/api/v1/orders/$orderId/status") {
             contentType(ContentType.Application.Json)
             bearerAuth(adminToken)
@@ -1344,6 +1417,7 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.OK, validTransition.status)
         assertEquals("ASSEMBLING", validTransition.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
 
+        // Пропуск статуса ASSEMBLING → COMPLETED (минуя DELIVERING) запрещён
         val skipTransition = client.post("/api/v1/orders/$orderId/status") {
             contentType(ContentType.Application.Json)
             bearerAuth(adminToken)
@@ -1355,6 +1429,7 @@ class ApplicationTest {
         System.clearProperty("shopkmp.admin.emails")
     }
 
+    /** Проверяет, что отмена заказа с AUTHORIZED карточной оплатой делает refund и возвращает stock. */
     @Test
     fun cancelOrderOnAuthorizedCardPaymentRefundsAndReturnsStock() = testApplication {
         application { module() }
@@ -1398,6 +1473,7 @@ class ApplicationTest {
         assertEquals(stockBefore, stockAfter)
     }
 
+    /** Проверяет, что userId при регистрации совпадает с id из /users/me после логина. */
     @Test
     fun registerLoginReturnsConsistentUserId() = testApplication {
         application { module() }
@@ -1426,6 +1502,7 @@ class ApplicationTest {
         assertEquals(registerUserId, meId)
     }
 
+    /** Проверяет, что доступ к файлу аватара ограничен: владелец → 200, без токена → 401, чужой → 403. */
     @Test
     fun avatarFetchEnforcesOwnership() = testApplication {
         application { module() }
@@ -1470,6 +1547,7 @@ class ApplicationTest {
         client.get(avatarUrl) { bearerAuth(tokenB) }.apply { assertEquals(HttpStatusCode.Forbidden, status) }
     }
 
+    /** Проверяет, что поисковый запрос с SQL-инъекцией (`' OR 1=1--`) обрабатывается как литерал и не ломает систему. */
     @Test
     fun searchSQLInjectionIsTreatedAsLiteral() = testApplication {
         application { module() }
@@ -1479,6 +1557,7 @@ class ApplicationTest {
         assertNotNull(items)
     }
 
+    /** Проверяет автоотмену просроченных заказов с AUTHORIZED оплатой: возврат на склад и рефанд. */
     @Test
     fun cancelExpiredOrdersRefundsAuthorizedPayment() = testApplication {
         application { module() }
@@ -1511,6 +1590,7 @@ class ApplicationTest {
         val paymentBefore = client.get("/api/v1/payments/$paymentId") { bearerAuth(accessToken) }
         assertEquals("AUTHORIZED", paymentBefore.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
 
+        // Искусственно старим заказ на 3 часа через прямое обновление в БД
         runBlocking {
             withContext(Dispatchers.IO) {
                 transaction {
@@ -1521,6 +1601,7 @@ class ApplicationTest {
             }
         }
 
+        // Запускаем обработчик просроченных заказов
         runBlocking {
             OrderService(MockPaymentGatewayClient()).cancelExpiredOrders(60, 60)
         }
@@ -1536,6 +1617,7 @@ class ApplicationTest {
         assertEquals(stockBefore, stockAfter)
     }
 
+    /** Вычисляет HMAC-SHA256 подпись для валидации вебхуков платёжного шлюза. */
     private fun hmacHex(secret: String, body: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))

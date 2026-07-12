@@ -21,9 +21,16 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 
+/**
+ * Интеграционные тесты с PostgreSQL (Testcontainers).
+ * Проверяют полный flow оформления заказа, полнотекстовый поиск (tsvector)
+ * и идемпотентность создания заказа.
+ * Если Docker недоступен, тесты пропускаются.
+ */
 class PostgresIntegrationTest {
     private val json = Json { ignoreUnknownKeys = true }
 
+    // Инициализация контейнера PostgreSQL 16; если Docker недоступен — null.
     companion object {
         private val dockerAvailable: Boolean = runCatching {
             DockerClientFactory.instance().client()
@@ -39,6 +46,7 @@ class PostgresIntegrationTest {
         } else null
     }
 
+    /** Настраивает соединение с PostgreSQL-контейнером перед каждым тестом. */
     @BeforeTest
     fun setUp() {
         if (!dockerAvailable) return
@@ -50,6 +58,7 @@ class PostgresIntegrationTest {
         System.clearProperty("shopkmp.test")
     }
 
+    /** Очищает системные свойства после теста. */
     @AfterTest
     fun tearDown() {
         System.clearProperty("DATABASE_URL")
@@ -58,6 +67,7 @@ class PostgresIntegrationTest {
         System.clearProperty("shopkmp.auth.backend")
     }
 
+    /** Проверяет полный flow оформления заказа на PostgreSQL: регистрация → адрес → корзина → заказ → оплата. */
     @Test
     fun smokeCheckoutOnPostgres() {
         if (!dockerAvailable) {
@@ -111,6 +121,7 @@ class PostgresIntegrationTest {
         }
     }
 
+    /** Проверяет полнотекстовый поиск товаров через tsvector на PostgreSQL. */
     @Test
     fun searchUsesTsvectorOnPostgres() {
         if (!dockerAvailable) {
@@ -130,6 +141,7 @@ class PostgresIntegrationTest {
         }
     }
 
+    /** Проверяет идемпотентность создания заказа: повторный запрос с тем же Idempotency-Key возвращает тот же заказ. */
     @Test
     fun orderIdempotencyReplaysSameOrderOnPostgres() {
         if (!dockerAvailable) {
@@ -182,6 +194,7 @@ class PostgresIntegrationTest {
         }
     }
 
+    /** Отправляет JSON POST-запрос с опциональным Bearer-токеном. */
     private suspend fun io.ktor.client.HttpClient.postJson(
         path: String,
         body: String,
@@ -192,6 +205,7 @@ class PostgresIntegrationTest {
         setBody(body)
     }
 
+    /** Парсит тело HTTP-ответа в JsonElement. */
     private suspend fun io.ktor.client.statement.HttpResponse.bodyJson() =
         json.parseToJsonElement(bodyAsText())
 }

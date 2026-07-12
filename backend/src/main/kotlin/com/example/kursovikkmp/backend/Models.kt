@@ -31,15 +31,19 @@ internal data class ApiError(
 
 // ---------- Аутентификация и сессии ----------
 
+/** Запрос регистрации нового пользователя. */
 @Serializable
 internal data class RegisterRequest(val email: String, val password: String, val fullName: String, val phone: String)
 
+/** Запрос входа в систему по email и паролю. */
 @Serializable
 internal data class LoginRequest(val email: String, val password: String)
 
+/** Запрос обновления токенов по refresh-токену. */
 @Serializable
 internal data class RefreshRequest(val refreshToken: String)
 
+/** Запрос выхода из системы с инвалидацией refresh-токена. */
 @Serializable
 internal data class LogoutRequest(val refreshToken: String? = null)
 
@@ -47,15 +51,19 @@ internal data class LogoutRequest(val refreshToken: String? = null)
 @Serializable
 internal data class TokenResponse(val userId: String, val accessToken: String, val refreshToken: String, val expiresIn: Int)
 
+/** Запрос установки PIN-кода на устройство. */
 @Serializable
 internal data class PinSetRequest(val deviceId: String, val deviceName: String, val pin: String)
 
+/** Запрос входа по PIN-коду устройства. */
 @Serializable
 internal data class PinLoginRequest(val deviceId: String, val pin: String)
 
+/** Запрос смены PIN-кода устройства. */
 @Serializable
 internal data class PinChangeRequest(val deviceId: String, val currentPin: String, val newPin: String)
 
+/** DTO PIN-кода устройства для API. */
 @Serializable
 internal data class DevicePinDto(
     val deviceId: String,
@@ -75,6 +83,7 @@ internal data class DevicePinDto(
     }
 }
 
+/** DTO профиля пользователя. */
 @Serializable
 internal data class UserDto(
     val id: String,
@@ -86,6 +95,7 @@ internal data class UserDto(
     val createdAt: String,
 )
 
+/** Ответ с данными текущей сессии пользователя. */
 @Serializable
 internal data class SessionResponse(
     val user: UserDto,
@@ -93,11 +103,13 @@ internal data class SessionResponse(
     val cartItemsCount: Int,
 )
 
+/** DTO информации о PIN-коде устройства в рамках сессии. */
 @Serializable
 internal data class DeviceSessionDto(
     val pinEnabled: Boolean,
 )
 
+/** Запрос обновления профиля пользователя. */
 @Serializable
 internal data class UpdateProfileRequest(
     val fullName: String,
@@ -106,17 +118,21 @@ internal data class UpdateProfileRequest(
     val email: String? = null,
 )
 
+/** Запрос обновления URL аватара пользователя. */
 @Serializable
 internal data class AvatarRequest(val avatarUrl: String)
 
+/** Запрос смены пароля пользователя. */
 @Serializable
 internal data class ChangePasswordRequest(val oldPassword: String, val newPassword: String)
 
 // ---------- Каталог ----------
 
+/** DTO категории каталога. */
 @Serializable
 internal data class CategoryDto(val id: String, val name: String, val parentId: String?, val iconUrl: String, val sortOrder: Int)
 
+/** DTO товара с полной информацией для карточки товара. */
 @Serializable
 internal data class ProductDto(
     val id: String,
@@ -134,6 +150,7 @@ internal data class ProductDto(
     val reviewsCount: Int = 0,
 )
 
+/** DTO краткой сводки товара для списков и каталога. */
 @Serializable
 internal data class ProductSummaryDto(
     val id: String,
@@ -154,17 +171,21 @@ internal data class ProductSummaryDto(
 @Serializable
 internal data class PageResponse<T>(val items: List<T>, val page: Int, val size: Int, val totalPages: Int, val totalItems: Int)
 
+/** Запрос изменения остатка товара (дельта). */
 @Serializable
 internal data class StockPatchRequest(val delta: Int)
 
 // ---------- Корзина ----------
 
+/** Запрос добавления товара в корзину. */
 @Serializable
 internal data class AddCartItemRequest(val productId: String, val quantity: Int)
 
+/** Запрос изменения количества товара в корзине. */
 @Serializable
 internal data class UpdateCartItemRequest(val quantity: Int)
 
+/** DTO корзины с позициями и общей суммой. */
 @Serializable
 internal data class CartDto(
     val id: String,
@@ -197,9 +218,11 @@ internal enum class OrderStatus { CREATED, PAID, ASSEMBLING, DELIVERING, COMPLET
 @Serializable
 internal enum class PaymentMethod { CARD, SBP, ON_DELIVERY }
 
+/** Запрос создания заказа. */
 @Serializable
 internal data class CreateOrderRequest(val deliveryAddressId: String, val paymentMethod: PaymentMethod, val comment: String? = null)
 
+/** DTO заказа с позициями, адресом доставки и способом оплаты. */
 @Serializable
 internal data class OrderDto(
     val id: String,
@@ -217,6 +240,7 @@ internal data class OrderDto(
     val comment: String?,
 )
 
+/** DTO позиции заказа с зафиксированной на момент покупки ценой. */
 @Serializable
 internal data class OrderItemDto(
     val productId: String,
@@ -226,6 +250,7 @@ internal data class OrderItemDto(
     val priceSnapshot: BigDecimal,
 )
 
+/** DTO адреса доставки. */
 @Serializable
 internal data class AddressDto(
     val id: String,
@@ -237,6 +262,7 @@ internal data class AddressDto(
     val comment: String?,
 )
 
+/** Запрос создания или обновления адреса доставки. */
 @Serializable
 internal data class UpsertAddressRequest(
     val city: String,
@@ -253,6 +279,7 @@ internal data class UpsertAddressRequest(
 @Serializable
 internal enum class PaymentStatus { PENDING, AUTHORIZED, CAPTURED, REFUND_PENDING, REFUNDED, FAILED, CANCELLED }
 
+/** DTO платежа. */
 @Serializable
 internal data class PaymentDto(
     val id: String,
@@ -264,9 +291,11 @@ internal data class PaymentDto(
     val transactionId: String?,
 )
 
+/** Ответ с результатом подтверждения платежа. */
 @Serializable
 internal data class PaymentConfirmResponse(val paymentId: String, val status: PaymentStatus, val paymentUrl: String?)
 
+/** Статус результата вебхука платёжного шлюза. */
 @Serializable
 internal enum class PaymentWebhookStatus { CAPTURED, FAILED }
 
@@ -276,6 +305,7 @@ internal data class PaymentWebhookRequest(val paymentId: String, val status: Pay
 
 // ---------- Отзывы ----------
 
+/** DTO отзыва о товаре. */
 @Serializable
 internal data class ReviewDto(
     val id: String,
@@ -287,12 +317,15 @@ internal data class ReviewDto(
     val createdAt: String,
 )
 
+/** Запрос создания отзыва о товаре. */
 @Serializable
 internal data class CreateReviewRequest(val rating: Int, val text: String)
 
+/** Запрос перехода заказа в новый статус. */
 @Serializable
 internal data class OrderStatusTransitionRequest(val status: OrderStatus)
 
+/** Запрос создания нового товара в каталоге. */
 @Serializable
 internal data class CreateProductRequest(
     val categoryId: String,
@@ -306,6 +339,7 @@ internal data class CreateProductRequest(
     val imageUrls: List<String> = emptyList(),
 )
 
+/** Запрос обновления существующего товара (все поля опциональны). */
 @Serializable
 internal data class UpdateProductRequest(
     val categoryId: String? = null,
