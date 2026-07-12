@@ -5,4 +5,4 @@ style:
   MagicNumber:
     active: false
   WildcardImport:
-    active: false
+    active: true

@@ -29,6 +29,7 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondFile
 import io.ktor.server.response.respondText
+import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
@@ -78,7 +79,15 @@ fun Application.module() {
     val appConfig = AppConfig.fromEnvironment()
     DatabaseFactory.init(appConfig)
     val keycloak = KeycloakAuthBackend.fromEnvironment()
-    val store = ShopStore(keycloak, appConfig)
+    val sessions = TokenService()
+    val userService = UserService(keycloak, appConfig, sessions)
+    val catalogService = CatalogService()
+    val orderService = OrderService()
+    val paymentService = PaymentService(orderService)
+    val cartService = CartService()
+    val addressService = AddressService()
+    val reviewService = ReviewService()
+    val searchService = SearchService(catalogService, OpenSearchClient.instance)
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
     val adminAuditLog = AdminAuditLog(System.getenv("ADMIN_AUDIT_LOG_PATH"))
 
@@ -97,7 +106,7 @@ fun Application.module() {
             val client = OpenSearchClient.instance
             client.ensureIndex()
             if (client.isIndexEmpty() == true) {
-                store.bulkIndexProductsToOpenSearch()
+                catalogService.bulkIndexToOpenSearch()
             }
         }.onFailure {
             System.err.println("WARN: OpenSearch initialization failed: ${it.message}")
@@ -105,7 +114,7 @@ fun Application.module() {
     }
     backgroundScope.launch {
         while (isActive) {
-            runCatching { store.cancelExpiredOrders(orderExpiryMinutes, orderAuthorizedExpiryMinutes) }
+            runCatching { orderService.cancelExpiredOrders(orderExpiryMinutes, orderAuthorizedExpiryMinutes) }
                 .onFailure { System.err.println("Expired order cleanup failed: ${it.message}") }
             delay(AppConstants.ORDER_EXPIRY_INTERVAL_MS)
         }
@@ -113,7 +122,7 @@ fun Application.module() {
 
     backgroundScope.launch {
         while (isActive) {
-            runCatching { store.cleanupExpiredWebhooks(AppConstants.WEBHOOK_TTL_SECONDS) }
+            runCatching { paymentService.cleanupExpiredWebhooks(AppConstants.WEBHOOK_TTL_SECONDS) }
                 .onFailure { System.err.println("Webhook cleanup failed: ${it.message}") }
             delay(AppConstants.WEBHOOK_CLEANUP_INTERVAL_MS)
         }
@@ -121,7 +130,7 @@ fun Application.module() {
 
     backgroundScope.launch {
         while (isActive) {
-            runCatching { store.cleanupExpiredIdempotencyKeys(AppConstants.IDEMPOTENCY_TTL_SECONDS) }
+            runCatching { orderService.cleanupExpiredIdempotencyKeys(AppConstants.IDEMPOTENCY_TTL_SECONDS) }
                 .onFailure { System.err.println("Idempotency key cleanup failed: ${it.message}") }
             delay(AppConstants.IDEMPOTENCY_CLEANUP_INTERVAL_MS)
         }
@@ -131,9 +140,6 @@ fun Application.module() {
     install(ContentNegotiation) {
         json(appJson)
     }
-    // CORS configuration: CORS_ALLOW_ALL=true + Authorization header is opt-in.
-    // Must never be enabled in production — any origin with credentials is insecure.
-    // Refused unless APP_ENV is local or test.
     install(CORS) {
         val appEnv = (System.getenv("APP_ENV") ?: System.getProperty("app.env") ?: "").trim().lowercase()
         val corsAllowAll = System.getenv("CORS_ALLOW_ALL")?.equals("true", ignoreCase = true) == true
@@ -149,7 +155,16 @@ fun Application.module() {
             }
         }
         if (allowedOrigins != null && !corsAllowAll) {
-            allowedOrigins.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { allowHost(it) }
+            allowedOrigins.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { origin ->
+                val schemeIndex = origin.indexOf("://")
+                if (schemeIndex > 0) {
+                    val scheme = origin.substring(0, schemeIndex)
+                    val host = origin.substring(schemeIndex + 3)
+                    allowHost(host, schemes = listOf(scheme))
+                } else {
+                    allowHost(origin, schemes = listOf("http", "https"))
+                }
+            }
         }
         allowHeader(HttpHeaders.Authorization)
         allowHeader(HttpHeaders.ContentType)
@@ -180,7 +195,9 @@ fun Application.module() {
     if (appConfig.rateLimitEnabled) {
         intercept(ApplicationCallPipeline.Call) {
             val path = call.request.uri.removePrefix("/api/v1")
-            if (path.startsWith("/auth/register") || path.startsWith("/auth/login") ||
+            if (path.startsWith("/auth/pin/devices")) {
+                // pass through – GET /auth/pin/devices is not rate-limited
+            } else if (path.startsWith("/auth/register") || path.startsWith("/auth/login") ||
                 path.startsWith("/auth/refresh") || path.startsWith("/auth/pin") ||
                 path.startsWith("/users/me/change-password")) {
                 if (!authRateLimiter.allow(call)) {
@@ -307,7 +324,7 @@ fun Application.module() {
                         call.respond(HttpStatusCode.Unauthorized)
                         return@get
                     }
-                val user = runCatching { store.userByAccessToken(token) }.getOrNull()
+                val user = runCatching { userService.userByAccessToken(token) }.getOrNull()
                     ?: run {
                         call.respond(HttpStatusCode.Unauthorized)
                         return@get
@@ -345,33 +362,40 @@ fun Application.module() {
         }
 
         route("/api/v1") {
-            authPublicRoutes(store)
+            authPublicRoutes(userService)
             if (keycloak != null) {
                 authenticate("keycloak-jwt") {
-                    authProtectedRoutes(store)
-                    userRoutes(store)
-                    productProtectedRoutes(store, adminAuditLog)
-                    cartRoutes(store)
-                    orderRoutes(store, adminAuditLog)
-                    addressRoutes(store)
-                    paymentProtectedRoutes(store, adminAuditLog)
-                    reviewRoutes(store)
+                    protectedApi(userService, catalogService, orderService, cartService, paymentService, addressService, reviewService, searchService, adminAuditLog)
                 }
             } else {
-                authProtectedRoutes(store)
-                userRoutes(store)
-                productProtectedRoutes(store, adminAuditLog)
-                cartRoutes(store)
-                orderRoutes(store, adminAuditLog)
-                addressRoutes(store)
-                paymentProtectedRoutes(store, adminAuditLog)
-                reviewRoutes(store)
+                protectedApi(userService, catalogService, orderService, cartService, paymentService, addressService, reviewService, searchService, adminAuditLog)
             }
-            categoryRoutes(store)
-            productPublicRoutes(store)
-            paymentPublicRoutes(store, appConfig)
+            categoryRoutes(catalogService)
+            productPublicRoutes(catalogService, searchService, reviewService)
+            paymentPublicRoutes(paymentService, appConfig)
         }
     }
+}
+
+private fun Route.protectedApi(
+    userService: UserService,
+    catalogService: CatalogService,
+    orderService: OrderService,
+    cartService: CartService,
+    paymentService: PaymentService,
+    addressService: AddressService,
+    reviewService: ReviewService,
+    searchService: SearchService,
+    adminAuditLog: AdminAuditLog,
+) {
+    authProtectedRoutes(userService)
+    userRoutes(userService)
+    productProtectedRoutes(userService, catalogService, reviewService, adminAuditLog)
+    cartRoutes(userService, cartService)
+    orderRoutes(userService, orderService, adminAuditLog)
+    addressRoutes(userService, addressService)
+    paymentProtectedRoutes(userService, paymentService, adminAuditLog)
+    reviewRoutes(userService, reviewService)
 }
 
 private suspend fun ApplicationCall.respondError(

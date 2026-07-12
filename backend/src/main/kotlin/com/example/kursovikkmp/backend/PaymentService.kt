@@ -3,9 +3,14 @@ package com.example.kursovikkmp.backend
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 import java.sql.SQLException
 import java.time.Instant
 
@@ -15,7 +20,7 @@ internal class PaymentService(private val orderService: OrderService) {
             val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
             if (row[PaymentsTable.userId].toString() != userId) {
-                throw ApiException(HttpStatusCode.Forbidden, "PAYMENT_FORBIDDEN", "Payment belongs to another user")
+                throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
             }
             row.toPaymentDto()
         }
@@ -26,7 +31,7 @@ internal class PaymentService(private val orderService: OrderService) {
             val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.forUpdate().singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
             if (row[PaymentsTable.userId].toString() != userId) {
-                throw ApiException(HttpStatusCode.Forbidden, "PAYMENT_FORBIDDEN", "Payment belongs to another user")
+                throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
             }
             val currentStatus = PaymentStatus.valueOf(row[PaymentsTable.status])
             if (currentStatus != PaymentStatus.PENDING) {
@@ -137,13 +142,7 @@ internal class PaymentService(private val orderService: OrderService) {
     suspend fun cleanupExpiredWebhooks(olderThanSeconds: Long): Int = withContext(Dispatchers.IO) {
         transaction {
             val cutoff = Instant.now().minusSeconds(olderThanSeconds)
-            val expired = ProcessedWebhooksTable.selectAll()
-                .where { ProcessedWebhooksTable.processedAt less cutoff }
-                .map { it[ProcessedWebhooksTable.webhookId] }
-            expired.forEach { id ->
-                ProcessedWebhooksTable.deleteWhere { ProcessedWebhooksTable.webhookId eq id }
-            }
-            expired.size
+            ProcessedWebhooksTable.deleteWhere { ProcessedWebhooksTable.processedAt less cutoff }
         }
     }
 }

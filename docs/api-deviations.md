@@ -1,6 +1,6 @@
 # API Deviations from Contract
 
-> **Stack-Level Deviation:** Search uses PostgreSQL FTS (`tsvector` + `websearch_to_tsquery('russian', ?)` with `pg_trgm` GIN fallback), not OpenSearch. OpenSearch is wired only for logs (Fluent Bit → OpenSearch). The root README §Product and §"Архитектурное видение" describe OpenSearch as the search backend; this is a known gap — the implementation uses PostgreSQL. Full OpenSearch search integration remains an explicit next step. See [Search](#search) section for details.
+> **Stack-Level Deviation:** OpenSearch is the primary search backend; PostgreSQL FTS (`tsvector` + `websearch_to_tsquery`) is a fallback when OpenSearch is unavailable or returns no results. `CatalogService` syncs the OpenSearch index on product create/update/delete; bulk-index runs at startup. See [Search](#search) section for details.
 
 This document lists known deviations between the API implementation and the contract defined in the root `README.md`.
 These are intentional design decisions or trade-offs for the demo environment.
@@ -47,7 +47,7 @@ These are intentional design decisions or trade-offs for the demo environment.
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
 | `PUT /users/me/avatar` | Original filename in URL | Server-generated UUID filename, path starts with `/` | Prevents path traversal; adds file size (5MB) and content-type validation |
-| `GET /uploads/{path...}` | Authorized access only | Authenticated access required for `/uploads/users/**`; all authenticated users can view avatars | UUID-based filenames provide additional obscurity; path-traversal is correctly prevented (normalize + startsWith check); non-user paths remain public |
+| `GET /uploads/{path...}` | Authorized access only | Ownership enforced: path `userId` must equal token subject (or caller must be admin) | UUID-based filenames provide additional obscurity; path-traversal is correctly prevented (normalize + startsWith check); non-user paths remain public |
 
 ## Security Notes
 
@@ -92,13 +92,15 @@ JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` wi
 
 | Endpoint | Contract | Implementation | Reason |
 |---|---|---|---|
-| `GET /products/search` | Full-text search via OpenSearch index | PostgreSQL `websearch_to_tsquery('russian', ?)` with `ts_rank` relevance ordering and `pg_trgm` GIN index fallback (migration V11–V12) | MVP-acceptable; `ts_rank` order is preserved in search results; `pg_trgm` GIN index accelerates leading-wildcard `LIKE` queries as fallback for H2; full OpenSearch search integration is beyond the current demo scope |
+| `GET /products/search` | Full-text search via OpenSearch index | OpenSearch primary with PostgreSQL FTS fallback (`websearch_to_tsquery('russian', ?)` + `ts_rank` relevance ordering) | OpenSearch is the primary search backend; `CatalogService` syncs the OpenSearch index on product create/update/delete; bulk-index runs at startup; PostgreSQL FTS is a fallback when OpenSearch is unavailable or returns no results |
 
 ## Enums
 
 | Enum | Contract | Implementation | Reason |
 |---|---|---|---|
-| `PaymentStatus` | `PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED` | Adds `CANCELLED` | Represents cancellation of unpaid orders (`PENDING → CANCELLED` on order cancel) |
+| `PaymentStatus` | `PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED` | Adds `CANCELLED` | Represents cancellation of unpaid orders (`PENDING → CANCELLED` on order cancel, `AUTHORIZED → REFUNDED` on order cancel, `CAPTURED → REFUNDED` on order cancel) |
+
+При отмене заказа с AUTHORIZED-платежом вызов void/refund шлюза — заглушка; статус устанавливается в REFUNDED, но холд в реальном шлюзе не снимается. Аналогично для CAPTURED: refund через шлюз не вызывается.
 
 ## Scalability
 
@@ -131,14 +133,21 @@ JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` wi
 
 iOS resolves the server base URL from `Info.plist` key `BackendServerURL` = `$(BACKEND_SERVER_URL)`, defined in the target build settings (`project.pbxproj` — Debug: `http://127.0.0.1:8080`, Release: `https://api.shopkmp.example.com`), mirroring Android `BuildConfig.SERVER_URL`. Cleartext is allowed for local networking via `NSAllowsLocalNetworking`. Kotlin code falls back to `http://127.0.0.1:8080` when the Info.plist key is missing or blank.
 
+## Stack Deviations
+
+These are conscious simplifications of the backend technology stack relative to the ТЗ (root `README.md`, section "Технологический стек backend"). They reduce complexity for the demo scope, do not affect API contract conformance, and can be incrementally addressed in future iterations.
+
+| Component | Expected (ТЗ) | Actual | Reason |
+|---|---|---|---|
+| Package structure | Domain-split `ru.shopkmp/{plugins,auth,users,catalog,cart,orders,payments,reviews,db,...}` | Flat single package `com.example.kursovikkmp.backend` (23 source files) | Simplifies demo structure; `OrderService`/`PaymentService` already extracted from `ShopStore` god-object — further domain split is a maintainability TODO |
+| DI | Koin | Manual injection (`Application.kt` wires services directly into routes) | Simplifies wiring for demo scope; Koin can be added after modularization |
+| OpenAPI | Gradle plugin code generation from Ktor routes | Static `openapi.json` from resources + Swagger UI at `/swagger` | Swagger UI serves the spec; full code generation via Ktor Gradle plugin can be adopted later |
+
 ## Backend Stack
 
 | Component | Expected | Actual | Reason |
 |---|---|---|---|
 | Ktor | 3.5 | 3.5.0 | Updated to Ktor 3.5.0 |
-| DI (Koin) | Koin on backend | Manual `ShopStore` injection into routes | Simplifies wiring for demo scope; Koin can be added after modularization |
-| Package structure | Domain-split `ru.shopkmp/{plugins,auth,catalog,...}` | Flat `com.example.kursovikkmp.backend` package | Single-package demo structure; `OrderService`/`PaymentService` already extracted from `ShopStore` (~1200 lines god-object) — further domain split is a maintainability TODO |
-| OpenAPI / Swagger | Gradle plugin generation | Static OpenAPI spec + Swagger UI at `/swagger` and `/openapi.json` | Swagger UI serves the spec; full code generation can be added later |
 | Monitoring | Micrometer metrics | `/health` (liveness) + `/health/ready` (readiness with DB ping); full Micrometer metrics require Prometheus/Grafana stack |
 | Logging | logstash-logback-encoder | Custom `AccessLog` (JSON lines to file) + `AdminAuditLog` (admin action journal) | Functional equivalent; logstash-logback-encoder can be added without changing log format |
 | Testcontainers | PostgreSQL + Flyway integration tests | H2 in-memory (primary) + Testcontainers PostgreSQL (smoke, requires Docker) | H2 covers fast unit tests with FK constraints via Exposed `reference()`; PostgresIntegrationTest covers the critical checkout flow on real PostgreSQL with Flyway migrations; Docker must be available to run Postgres tests |

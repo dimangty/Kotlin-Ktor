@@ -96,3 +96,12 @@ jobs:
 
       - name: Run Postgres integration tests
         run: ./gradlew :backend:test --tests PostgresIntegrationTest
+
+  docker-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -f docker/backend/Dockerfile .

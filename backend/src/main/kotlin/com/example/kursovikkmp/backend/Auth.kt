@@ -3,6 +3,13 @@ package com.example.kursovikkmp.backend
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import com.auth0.jwk.JwkProvider
+import com.auth0.jwk.JwkProviderBuilder
+import com.auth0.jwt.JWT
+import com.auth0.jwt.algorithms.Algorithm
+import com.auth0.jwk.JwkException
+import com.auth0.jwt.exceptions.JWTVerificationException
+import com.auth0.jwt.interfaces.RSAKeyProvider
 import com.password4j.Password
 import java.net.URI
 import java.net.URLEncoder
@@ -26,7 +33,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 internal class TokenService {
-    private val accessTokens = java.util.concurrent.ConcurrentHashMap<String, TokenRecord>()
+    private val revokedJtis = java.util.concurrent.ConcurrentHashMap<String, Instant>()
+    private val userJtis = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap.KeySetView<String, Boolean>>()
     private val refreshTokens = java.util.concurrent.ConcurrentHashMap<String, TokenRecord>()
     private val accessTtlSeconds = AppConstants.ACCESS_TOKEN_TTL_SECONDS
     private val refreshTtlSeconds = AppConstants.REFRESH_TOKEN_TTL_SECONDS
@@ -44,7 +52,7 @@ internal class TokenService {
                         "Set LOCAL_JWT_SECRET for stable local sessions."
                 )
             }
-            System.err.println("WARNING: LOCAL_JWT_SECRET is not set; using random secret. All tokens will be invalidated on restart. Set LOCAL_JWT_SECRET for stable local sessions.")
+            System.err.println("WARNING: LOCAL_JWT_SECRET is not set; using random secret. Tokens survive restart only if LOCAL_JWT_SECRET is set. Set LOCAL_JWT_SECRET for stable local sessions.")
         }
         val cleanupInterval = accessTtlSeconds * 1000
         val timer = java.util.Timer("TokenService-cleanup", true)
@@ -53,7 +61,7 @@ internal class TokenService {
                 override fun run() {
                     runCatching {
                         val now = Instant.now()
-                        accessTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
+                        revokedJtis.entries.removeIf { it.value.isBefore(now) }
                         refreshTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
                     }.onFailure { error ->
                         System.err.println("TokenService cleanup failed: ${error.message}")
@@ -81,7 +89,7 @@ internal class TokenService {
         val accessSignature = base64UrlEncode(hmacSha256(localJwtSecret, accessSigningInput))
         val access = "$accessSigningInput.$accessSignature"
         val refresh = "test-refresh-${uuid()}"
-        accessTokens[jti] = TokenRecord(userId, now.plusSeconds(accessTtlSeconds))
+        userJtis.computeIfAbsent(userId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(jti)
         refreshTokens[refresh] = TokenRecord(userId, now.plusSeconds(refreshTtlSeconds))
         return IssuedToken(access, refresh, accessTtlSeconds.toInt())
     }
@@ -89,13 +97,7 @@ internal class TokenService {
     suspend fun userId(accessToken: String): String {
         val parts = accessToken.split(".")
         if (parts.size != 3) {
-            val record = accessTokens[accessToken]
-                ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
-            if (record.expiresAt.isBefore(Instant.now())) {
-                accessTokens.remove(accessToken)
-                throw ApiException(HttpStatusCode.Unauthorized, "TOKEN_EXPIRED", "Token expired")
-            }
-            return record.userId
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid token")
         }
         val header = parts[0]
         val payload = parts[1]
@@ -113,7 +115,7 @@ internal class TokenService {
             throw ApiException(HttpStatusCode.Unauthorized, "TOKEN_EXPIRED", "Token expired")
         }
         val jti = payloadJson["jti"]?.jsonPrimitive?.content
-        if (jti != null && !accessTokens.containsKey(jti)) {
+        if (jti != null && revokedJtis.containsKey(jti)) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token revoked")
         }
         return payloadJson["sub"]?.jsonPrimitive?.content
@@ -135,7 +137,11 @@ internal class TokenService {
         } else {
             refreshTokens.entries.removeIf { it.value.userId == userId }
         }
-        accessTokens.entries.removeIf { it.value.userId == userId }
+        val jtis = userJtis.remove(userId)
+        if (jtis != null) {
+            val revokeExpiry = Instant.now().plusSeconds(accessTtlSeconds)
+            jtis.forEach { revokedJtis[it] = revokeExpiry }
+        }
     }
 
     private fun hmacSha256(key: ByteArray, data: String): ByteArray {
@@ -159,6 +165,35 @@ internal class KeycloakAuthBackend private constructor(
     private val adminPassword: String?,
 ) {
     internal val issuer = "$baseUrl/realms/$realm"
+    private var jwkProvider: JwkProvider = JwkProviderBuilder(
+        java.net.URI.create("$issuer/protocol/openid-connect/certs").toURL()
+    )
+        .cached(10, 24, java.util.concurrent.TimeUnit.HOURS)
+        .rateLimited(10, 1, java.util.concurrent.TimeUnit.MINUTES)
+        .build()
+
+    private var rsaKeyProvider: RSAKeyProvider = object : RSAKeyProvider {
+        override fun getPublicKeyById(keyId: String): java.security.interfaces.RSAPublicKey {
+            val jwk = jwkProvider.get(keyId)
+            return jwk.publicKey as java.security.interfaces.RSAPublicKey
+        }
+        override fun getPrivateKey(): java.security.interfaces.RSAPrivateKey? = null
+        override fun getPrivateKeyId(): String? = null
+    }
+
+    internal constructor(
+        baseUrl: String,
+        realm: String,
+        clientId: String,
+        clientSecret: String?,
+        exchangeClientId: String?,
+        exchangeClientSecret: String?,
+        adminUser: String?,
+        adminPassword: String?,
+        rsaKeyProviderOverride: RSAKeyProvider,
+    ) : this(baseUrl, realm, clientId, clientSecret, exchangeClientId, exchangeClientSecret, adminUser, adminPassword) {
+        this.rsaKeyProvider = rsaKeyProviderOverride
+    }
     private val httpClient = java.net.http.HttpClient.newHttpClient()
     private val kcJson = Json { ignoreUnknownKeys = true }
 
@@ -230,10 +265,32 @@ internal class KeycloakAuthBackend private constructor(
         return principal(accessToken).userId
     }
 
+    /**
+     * Decodes a Keycloak-issued JWT access token, cryptographically verifies its
+     * signature using the realm's JWKS endpoint (via [JwkProvider]), and extracts
+     * the authenticated principal.  Any token whose signature does not match the
+     * keys published by the issuer is rejected with a 401 INVALID_TOKEN response.
+     *
+     * **Important:** Calling code MUST NOT skip this verification step by routing
+     * around `authenticate("keycloak-jwt")` — the `principal()` method itself now
+     * enforces the signature check.
+     */
     suspend fun principal(accessToken: String): AuthenticatedPrincipal {
         val parts = accessToken.split(".")
         if (parts.size != 3) {
             throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Invalid JWT")
+        }
+        try {
+            withContext(Dispatchers.IO) {
+                    JWT.require(Algorithm.RSA256(rsaKeyProvider))
+                    .withIssuer(issuer)
+                    .build()
+                    .verify(accessToken)
+            }
+        } catch (e: JWTVerificationException) {
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token verification failed")
+        } catch (e: JwkException) {
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token verification failed")
         }
         val payload = decodeJwtJson(parts[1])
         val exp = payload["exp"]?.jsonPrimitive?.content?.toLongOrNull()

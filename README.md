@@ -591,7 +591,7 @@ PIN-код проверяется на backend и привязан к паре �
 В репозитории подготовлены:
 
 - `backend` — Kotlin/JVM backend-модуль на Ktor + Netty;
-- `Dockerfile` для контейнера backend API;
+- `docker/backend/Dockerfile` для контейнера backend API;
 - `docker-compose.yml` для локального окружения проекта;
 - сервисы `postgres`, `keycloak-db`, `keycloak`, `opensearch`, `opensearch-dashboards`, `fluent-bit`.
 

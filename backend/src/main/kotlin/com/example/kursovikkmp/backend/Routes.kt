@@ -27,82 +27,80 @@ import java.security.MessageDigest
 import java.time.Instant
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
-internal fun Route.authPublicRoutes(store: ShopStore) {
+internal fun Route.authPublicRoutes(userService: UserService) {
     route("/auth") {
         post("/register") {
             val request = call.receive<RegisterRequest>()
-            call.respondWithStatus(HttpStatusCode.Created, store.register(request))
+            call.respondWithStatus(HttpStatusCode.Created, userService.register(request))
         }
         post("/login") {
-            call.respond(store.login(call.receive()))
+            call.respond(userService.login(call.receive()))
         }
         post("/refresh") {
-            call.respond(store.refresh(call.receive()))
+            call.respond(userService.refresh(call.receive()))
         }
         post("/pin/login") {
-            call.respond(store.loginByPin(call.receive()))
+            call.respond(userService.loginByPin(call.receive()))
         }
     }
 }
 
-internal fun Route.authProtectedRoutes(store: ShopStore) {
+internal fun Route.authProtectedRoutes(userService: UserService) {
     route("/auth") {
         get("/session") {
-            val user = call.requireUser(store)
+            val user = call.requireUser(userService)
             val deviceId = call.request.queryParameters["deviceId"]
-            call.respond(store.sessionResponse(user.id, deviceId))
+            call.respond(userService.sessionResponse(user.id, deviceId))
         }
         post("/logout") {
-            val user = call.requireUser(store)
+            val user = call.requireUser(userService)
             val request = runCatching { call.receive<LogoutRequest>() }.getOrDefault(LogoutRequest())
-            store.logout(user.id, request.refreshToken)
+            userService.logout(user.id, request.refreshToken)
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
         post("/pin") {
-            val user = call.requireUser(store)
-            store.createPin(user.id, call.receive())
+            val user = call.requireUser(userService)
+            userService.createPin(user.id, call.receive())
             call.respondWithStatus(HttpStatusCode.Created)
         }
         put("/pin") {
-            val user = call.requireUser(store)
-            store.changePin(user.id, call.receive())
+            val user = call.requireUser(userService)
+            userService.changePin(user.id, call.receive())
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
         delete("/pin") {
-            val user = call.requireUser(store)
+            val user = call.requireUser(userService)
             val deviceId = call.request.queryParameters["deviceId"]
                 ?: throw ApiException(HttpStatusCode.BadRequest, "DEVICE_ID_REQUIRED", "deviceId is required")
-            store.deletePin(user.id, deviceId)
+            userService.deletePin(user.id, deviceId)
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
         get("/pin/devices") {
-            val user = call.requireUser(store)
-            call.respond(store.getPinDevices(user.id))
+            val user = call.requireUser(userService)
+            call.respond(userService.getPinDevices(user.id))
         }
         delete("/pin/devices/{deviceId}") {
-            val user = call.requireUser(store)
-            store.deletePin(user.id, call.requiredPath("deviceId"))
+            val user = call.requireUser(userService)
+            userService.deletePin(user.id, call.requiredPath("deviceId"))
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
     }
 }
 
-internal fun Route.userRoutes(store: ShopStore) {
+internal fun Route.userRoutes(userService: UserService) {
     route("/users/me") {
         get {
-            call.respond(store.userDto(call.requireUser(store).id))
+            call.respond(userService.userDto(call.requireUser(userService).id))
         }
         put {
-            val user = call.requireUser(store)
-            call.respond(store.updateProfile(user.id, call.receive()))
+            val user = call.requireUser(userService)
+            call.respond(userService.updateProfile(user.id, call.receive()))
         }
         put("/avatar") {
-            val user = call.requireUser(store)
+            val user = call.requireUser(userService)
             val avatarUrl = if (call.request.headers[HttpHeaders.ContentType]?.contains("multipart/form-data") == true) {
                 val contentLength = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
                 if (contentLength != null && contentLength > AppConstants.AVATAR_MAX_BYTES) {
@@ -135,35 +133,35 @@ internal fun Route.userRoutes(store: ShopStore) {
             } else {
                 call.receive<AvatarRequest>().avatarUrl
             }
-            call.respond(store.updateAvatar(user.id, avatarUrl))
+            call.respond(userService.updateAvatar(user.id, avatarUrl))
         }
         post("/change-password") {
-            val user = call.requireUser(store)
-            store.changePassword(user.id, call.receive())
+            val user = call.requireUser(userService)
+            userService.changePassword(user.id, call.receive())
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
     }
 }
 
-internal fun Route.categoryRoutes(store: ShopStore) {
+internal fun Route.categoryRoutes(catalogService: CatalogService) {
     route("/categories") {
         get {
-            call.respond(store.getCategories(parentId = null))
+            call.respond(catalogService.getCategories(parentId = null))
         }
         get("/{id}") {
-            call.respond(store.getCategory(call.requiredPath("id")))
+            call.respond(catalogService.getCategory(call.requiredPath("id")))
         }
         get("/{id}/children") {
-            call.respond(store.getCategories(parentId = call.requiredPath("id")))
+            call.respond(catalogService.getCategories(parentId = call.requiredPath("id")))
         }
     }
 }
 
-internal fun Route.productPublicRoutes(store: ShopStore) {
+internal fun Route.productPublicRoutes(catalogService: CatalogService, searchService: SearchService, reviewService: ReviewService) {
     route("/products") {
         get("/search") {
             call.respond(
-                store.searchProducts(
+                searchService.searchProducts(
                     q = call.request.queryParameters["q"].orEmpty(),
                     categoryId = call.request.queryParameters["categoryId"],
                     priceMin = call.request.queryParameters["priceMin"]?.toBigDecimalOrNull(),
@@ -174,11 +172,11 @@ internal fun Route.productPublicRoutes(store: ShopStore) {
             )
         }
         get("/popular") {
-            call.respond(store.popularProducts(call.queryInt("limit", 10)))
+            call.respond(searchService.popularProducts(call.queryInt("limit", 10)))
         }
         get {
             call.respond(
-                store.listProducts(
+                catalogService.listProducts(
                     categoryId = call.request.queryParameters["categoryId"],
                     page = call.queryInt("page", 0),
                     size = call.queryInt("size", 20),
@@ -187,11 +185,11 @@ internal fun Route.productPublicRoutes(store: ShopStore) {
             )
         }
         get("/{id}") {
-            call.respond(store.getProduct(call.requiredPath("id")))
+            call.respond(catalogService.getProduct(call.requiredPath("id")))
         }
         get("/{id}/reviews") {
             call.respond(
-                store.getReviews(
+                reviewService.getReviews(
                     productId = call.requiredPath("id"),
                     page = call.queryInt("page", 0),
                     size = call.queryInt("size", 20),
@@ -201,85 +199,85 @@ internal fun Route.productPublicRoutes(store: ShopStore) {
     }
 }
 
-internal fun Route.productProtectedRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
+internal fun Route.productProtectedRoutes(userService: UserService, catalogService: CatalogService, reviewService: ReviewService, adminAuditLog: AdminAuditLog) {
     route("/products") {
         patch("/{id}/stock") {
-            val admin = call.requireAdmin(store)
+            val admin = call.requireAdmin(userService)
             val productId = call.requiredPath("id")
             val request = call.receive<StockPatchRequest>()
-            val result = store.patchStock(productId, request.delta)
+            val result = catalogService.patchStock(productId, request.delta)
             adminAuditLog.write("PATCH_STOCK", admin.id, "product", productId, "{\"delta\":${request.delta}}", call.traceId())
             call.respond(result)
         }
         post("/{id}/reviews") {
-            val user = call.requireUser(store)
-            call.respondWithStatus(HttpStatusCode.Created, store.createReview(user.id, call.requiredPath("id"), call.receive()))
+            val user = call.requireUser(userService)
+            call.respondWithStatus(HttpStatusCode.Created, reviewService.createReview(user.id, call.requiredPath("id"), call.receive()))
         }
     }
     route("/admin/products") {
         post {
-            val admin = call.requireAdmin(store)
+            val admin = call.requireAdmin(userService)
             val request = call.receive<CreateProductRequest>()
-            val result = store.createProduct(request)
+            val result = catalogService.createProduct(request)
             adminAuditLog.write("CREATE_PRODUCT", admin.id, "product", result.id, null, call.traceId())
             call.respondWithStatus(HttpStatusCode.Created, result)
         }
         put("/{id}") {
-            val admin = call.requireAdmin(store)
+            val admin = call.requireAdmin(userService)
             val productId = call.requiredPath("id")
             val request = call.receive<UpdateProductRequest>()
-            val result = store.updateProduct(productId, request)
+            val result = catalogService.updateProduct(productId, request)
             adminAuditLog.write("UPDATE_PRODUCT", admin.id, "product", productId, null, call.traceId())
             call.respond(result)
         }
         delete("/{id}") {
-            val admin = call.requireAdmin(store)
+            val admin = call.requireAdmin(userService)
             val productId = call.requiredPath("id")
-            store.deleteProduct(productId)
+            catalogService.deleteProduct(productId)
             adminAuditLog.write("DELETE_PRODUCT", admin.id, "product", productId, null, call.traceId())
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
     }
 }
 
-internal fun Route.cartRoutes(store: ShopStore) {
+internal fun Route.cartRoutes(userService: UserService, cartService: CartService) {
     route("/cart") {
         get {
-            val user = call.requireUser(store)
-            call.respond(store.getCart(user.id))
+            val user = call.requireUser(userService)
+            call.respond(cartService.getCart(user.id))
         }
         post("/items") {
-            val user = call.requireUser(store)
+            val user = call.requireUser(userService)
             val idempotencyKey = call.request.headers["Idempotency-Key"]
-            call.respond(store.addCartItem(user.id, call.receive(), idempotencyKey))
+            call.respond(cartService.addCartItem(user.id, call.receive(), idempotencyKey))
         }
         patch("/items/{productId}") {
-            val user = call.requireUser(store)
-            call.respond(store.updateCartItem(user.id, call.requiredPath("productId"), call.receive()))
+            val user = call.requireUser(userService)
+            call.respond(cartService.updateCartItem(user.id, call.requiredPath("productId"), call.receive()))
         }
         delete("/items/{productId}") {
-            val user = call.requireUser(store)
-            call.respond(store.removeCartItem(user.id, call.requiredPath("productId")))
+            val user = call.requireUser(userService)
+            call.respond(cartService.removeCartItem(user.id, call.requiredPath("productId")))
         }
         delete {
-            val user = call.requireUser(store)
-            store.clearCart(user.id)
+            val user = call.requireUser(userService)
+            cartService.clearCart(user.id)
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
     }
 }
 
-internal fun Route.orderRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
+internal fun Route.orderRoutes(userService: UserService, orderService: OrderService, adminAuditLog: AdminAuditLog) {
     route("/orders") {
         post {
-            val user = call.requireUser(store)
+            val user = call.requireUser(userService)
             val idempotencyKey = call.request.headers["Idempotency-Key"]
-            call.respondWithStatus(HttpStatusCode.Created, store.createOrder(user.id, call.receive(), idempotencyKey))
+            call.respondWithStatus(HttpStatusCode.Created, orderService.createOrder(user.id, call.receive(), idempotencyKey))
         }
         get {
-            val user = call.requireUser(store)
+            val user = call.requireUser(userService)
             call.respond(
-                store.listOrders(
+                orderService.listOrders(
                     userId = user.id,
                     page = call.queryInt("page", 0),
                     size = call.queryInt("size", 20),
@@ -288,52 +286,52 @@ internal fun Route.orderRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
             )
         }
         get("/{id}") {
-            val user = call.requireUser(store)
-            call.respond(store.getOrder(user.id, call.requiredPath("id")))
+            val user = call.requireUser(userService)
+            call.respond(orderService.getOrder(user.id, call.requiredPath("id")))
         }
         post("/{id}/status") {
-            val admin = call.requireAdmin(store)
+            val admin = call.requireAdmin(userService)
             val orderId = call.requiredPath("id")
             val request = call.receive<OrderStatusTransitionRequest>()
-            val result = store.transitionOrderStatus(orderId, request.status)
+            val result = orderService.transitionOrderStatus(orderId, request.status)
             adminAuditLog.write("TRANSITION_ORDER_STATUS", admin.id, "order", orderId, "{\"status\":\"${request.status.name}\"}", call.traceId())
             call.respond(result)
         }
         post("/{id}/cancel") {
-            val user = call.requireUser(store)
-            call.respond(store.cancelOrder(user.id, call.requiredPath("id")))
+            val user = call.requireUser(userService)
+            call.respond(orderService.cancelOrder(user.id, call.requiredPath("id")))
         }
     }
 }
 
-internal fun Route.addressRoutes(store: ShopStore) {
+internal fun Route.addressRoutes(userService: UserService, addressService: AddressService) {
     route("/addresses") {
         get {
-            val user = call.requireUser(store)
-            call.respond(store.getAddresses(user.id))
+            val user = call.requireUser(userService)
+            call.respond(addressService.getAddresses(user.id))
         }
         post {
-            val user = call.requireUser(store)
-            call.respondWithStatus(HttpStatusCode.Created, store.createAddress(user.id, call.receive()))
+            val user = call.requireUser(userService)
+            call.respondWithStatus(HttpStatusCode.Created, addressService.createAddress(user.id, call.receive()))
         }
         put("/{id}") {
-            val user = call.requireUser(store)
-            call.respond(store.updateAddress(user.id, call.requiredPath("id"), call.receive()))
+            val user = call.requireUser(userService)
+            call.respond(addressService.updateAddress(user.id, call.requiredPath("id"), call.receive()))
         }
         delete("/{id}") {
-            val user = call.requireUser(store)
-            store.deleteAddress(user.id, call.requiredPath("id"))
+            val user = call.requireUser(userService)
+            addressService.deleteAddress(user.id, call.requiredPath("id"))
             call.respondWithStatus(HttpStatusCode.NoContent)
         }
     }
 }
 
-internal fun Route.paymentPublicRoutes(store: ShopStore, appConfig: AppConfig? = null) {
+internal fun Route.paymentPublicRoutes(paymentService: PaymentService, appConfig: AppConfig? = null) {
     route("/payments") {
         post("/webhook") {
             val body = call.receiveText()
             val webhookId = validateWebhookSignature(call, body, appConfig)
-            val processed = store.paymentWebhookAtomic(webhookJson.decodeFromString(body), webhookId)
+            val processed = paymentService.paymentWebhookAtomic(webhookJson.decodeFromString(body), webhookId)
             if (!processed) {
                 throw ApiException(HttpStatusCode.Conflict, "ALREADY_PROCESSED", "Webhook already processed")
             }
@@ -342,30 +340,30 @@ internal fun Route.paymentPublicRoutes(store: ShopStore, appConfig: AppConfig? =
     }
 }
 
-internal fun Route.paymentProtectedRoutes(store: ShopStore, adminAuditLog: AdminAuditLog) {
+internal fun Route.paymentProtectedRoutes(userService: UserService, paymentService: PaymentService, adminAuditLog: AdminAuditLog) {
     route("/payments") {
         get("/{id}") {
-            val user = call.requireUser(store)
-            call.respond(store.getPayment(user.id, call.requiredPath("id")))
+            val user = call.requireUser(userService)
+            call.respond(paymentService.getPayment(user.id, call.requiredPath("id")))
         }
         post("/{id}/confirm") {
-            val user = call.requireUser(store)
-            call.respond(store.confirmPayment(user.id, call.requiredPath("id")))
+            val user = call.requireUser(userService)
+            call.respond(paymentService.confirmPayment(user.id, call.requiredPath("id")))
         }
         post("/{id}/refund") {
-            val admin = call.requireAdmin(store)
+            val admin = call.requireAdmin(userService)
             val paymentId = call.requiredPath("id")
-            val result = store.refundPayment(paymentId)
+            val result = paymentService.refundPayment(paymentId)
             adminAuditLog.write("REFUND_PAYMENT", admin.id, "payment", paymentId, null, call.traceId())
             call.respond(result)
         }
     }
 }
 
-internal fun Route.reviewRoutes(store: ShopStore) {
+internal fun Route.reviewRoutes(userService: UserService, reviewService: ReviewService) {
     delete("/reviews/{id}") {
-        val user = call.requireUser(store)
-        store.deleteReview(user, call.requiredPath("id"))
+        val user = call.requireUser(userService)
+        reviewService.deleteReview(user, call.requiredPath("id"))
         call.respondWithStatus(HttpStatusCode.NoContent)
     }
 }
@@ -379,12 +377,12 @@ private fun ApplicationCall.traceId(): String =
 private fun ApplicationCall.queryInt(name: String, default: Int): Int =
     request.queryParameters[name]?.toIntOrNull() ?: default
 
-private suspend fun ApplicationCall.requireUser(store: ShopStore): UserRecord {
+private suspend fun ApplicationCall.requireUser(userService: UserService): UserRecord {
     val principal = principal<JWTPrincipal>()
     if (principal != null) {
         val userId = principal.payload.subject
             ?: throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Token subject is missing")
-        return store.userById(userId)
+        return userService.userById(userId)
     }
     val header = request.headers[HttpHeaders.Authorization]
         ?: throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Authorization header is required")
@@ -392,10 +390,10 @@ private suspend fun ApplicationCall.requireUser(store: ShopStore): UserRecord {
     if (token.isBlank() || token == header) {
         throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Bearer token is required")
     }
-    return store.userByAccessToken(token)
+    return userService.userByAccessToken(token)
 }
 
-private suspend fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
+private suspend fun ApplicationCall.requireAdmin(userService: UserService): UserRecord {
     val principal = principal<JWTPrincipal>()
     if (principal != null) {
         val isAdmin = "admin" in extractRolesFromJWTPrincipal(principal)
@@ -404,9 +402,9 @@ private suspend fun ApplicationCall.requireAdmin(store: ShopStore): UserRecord {
         }
         val userId = principal.payload.subject
             ?: throw ApiException(HttpStatusCode.Unauthorized, "UNAUTHORIZED", "Token subject is missing")
-        return store.userById(userId)
+        return userService.userById(userId)
     }
-    val user = requireUser(store)
+    val user = requireUser(userService)
     if (!user.isAdmin) {
         throw ApiException(HttpStatusCode.Forbidden, "FORBIDDEN", "Admin role is required")
     }
@@ -509,6 +507,6 @@ private fun detectImageFormat(bytes: ByteArray): String? {
     if (head.size >= 3 && head.copyOfRange(0, 3).contentEquals(jpegSig)) return "jpg"
     if (head.size >= 6 && (head.copyOfRange(0, 6).contentEquals(gif87a) || head.copyOfRange(0, 6).contentEquals(gif89a))) return "gif"
     if (head.size >= 4 && head.copyOfRange(0, 4).contentEquals(webpSig) && head.size >= 12 &&
-        head.copyOfRange(8, 12).contentEquals(byteArrayOf(0x57, 0x45, 0x42, 0x50))) return "webp" // RIFF + WEBP
+        head.copyOfRange(8, 12).contentEquals(byteArrayOf(0x57, 0x45, 0x42, 0x50))) return "webp"
     return null
 }

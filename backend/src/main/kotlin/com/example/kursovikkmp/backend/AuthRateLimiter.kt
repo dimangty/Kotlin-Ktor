@@ -2,6 +2,7 @@ package com.example.kursovikkmp.backend
 
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.uri
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import redis.clients.jedis.JedisPool
 import redis.clients.jedis.JedisPoolConfig
@@ -20,7 +21,9 @@ internal class AuthRateLimiter {
     private val windowSeconds = AppConstants.RATE_WINDOW_SECONDS
     private val maxBuckets = AppConstants.RATE_LIMIT_MAX_BUCKETS
 
-    private val trustedProxies: Set<String> = System.getenv("TRUSTED_PROXIES")
+    private val trustedProxies: Set<String> =
+        (System.getProperty("TRUSTED_PROXIES")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("TRUSTED_PROXIES"))
         ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
 
     private val redisUrl: String? =
@@ -71,8 +74,9 @@ internal class AuthRateLimiter {
         val remote = call.request.local.remoteAddress
         if (trustedProxies.isNotEmpty() && remote in trustedProxies) {
             val forwarded = call.request.headers["X-Forwarded-For"]
-                ?.split(",")?.map { it.trim() }?.firstOrNull { it.isNotBlank() }
-            if (forwarded != null && forwarded.matches(Regex("""^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$"""))) {
+                ?.split(",")?.map { it.trim() }?.reversed()
+                ?.firstOrNull { it.isNotBlank() && it !in trustedProxies }
+            if (forwarded != null && runCatching { InetAddress.getByName(forwarded) }.isSuccess) {
                 return forwarded
             }
         }
@@ -86,6 +90,7 @@ internal class AuthRateLimiter {
             path.startsWith("/auth/register") -> "reg:$ip"
             path.startsWith("/auth/login") -> "login:$ip"
             path.startsWith("/auth/refresh") -> "refresh:$ip"
+            path.startsWith("/auth/pin/devices") -> return true
             path.startsWith("/auth/pin/login") -> "pinlogin:$ip"
             path.startsWith("/auth/pin") -> "pin:$ip"
             path.startsWith("/users/me/change-password") -> "changepw:$ip"
@@ -95,6 +100,7 @@ internal class AuthRateLimiter {
             path.startsWith("/auth/register") -> registerLimit
             path.startsWith("/auth/login") -> loginLimit
             path.startsWith("/auth/refresh") -> refreshLimit
+            path.startsWith("/auth/pin/devices") -> return true
             path.startsWith("/auth/pin/login") -> pinLoginLimit
             path.startsWith("/auth/pin") -> pinLimit
             path.startsWith("/users/me/change-password") -> changePasswordLimit

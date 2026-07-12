@@ -8,10 +8,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.coalesce
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.andWhere
+import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 
 internal class CatalogService {
     @Volatile private var categoryTreeCache: Pair<Instant, Map<String, Set<String>>>? = null
@@ -159,39 +164,15 @@ internal class CatalogService {
             request.categoryId?.let { categoryId ->
                 CategoriesTable.selectAll().where { CategoriesTable.id eq uuidFrom(categoryId) }.singleOrNull()
                     ?: throw ApiException(HttpStatusCode.BadRequest, "CATEGORY_NOT_FOUND", "Category not found")
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.categoryId] = uuidFrom(categoryId)
-                }
             }
-            request.name?.takeIf { it.isNotBlank() }?.let { name ->
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.name] = name.trim()
-                }
-            }
-            request.description?.let { desc ->
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.description] = desc.trim()
-                }
-            }
-            request.price?.let { price ->
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.price] = price
-                }
-            }
-            request.discountPrice?.let { discountPrice ->
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.discountPrice] = discountPrice
-                }
-            }
-            request.stock?.let { stock ->
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.stock] = stock
-                }
-            }
-            request.isActive?.let { isActive ->
-                ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) {
-                    it[ProductsTable.isActive] = isActive
-                }
+            ProductsTable.update({ ProductsTable.id eq uuidFrom(productId) }) { row ->
+                request.categoryId?.let { row[ProductsTable.categoryId] = uuidFrom(it) }
+                request.name?.takeIf { it.isNotBlank() }?.let { row[ProductsTable.name] = it.trim() }
+                request.description?.let { row[ProductsTable.description] = it.trim() }
+                request.price?.let { row[ProductsTable.price] = it }
+                request.discountPrice?.let { row[ProductsTable.discountPrice] = it }
+                request.stock?.let { row[ProductsTable.stock] = it }
+                request.isActive?.let { row[ProductsTable.isActive] = it }
             }
             request.imageUrls?.let { imageUrls ->
                 ProductImagesTable.deleteWhere { ProductImagesTable.productId eq uuidFrom(productId) }

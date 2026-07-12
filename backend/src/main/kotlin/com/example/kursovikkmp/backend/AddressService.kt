@@ -3,9 +3,13 @@ package com.example.kursovikkmp.backend
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 
 internal class AddressService {
     suspend fun getAddresses(userId: String): List<AddressDto> = withContext(Dispatchers.IO) {
@@ -44,7 +48,7 @@ internal class AddressService {
             val row = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
             if (row[AddressesTable.userId].toString() != userId) {
-                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+                throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
             }
             AddressesTable.update({ AddressesTable.id eq uuidFrom(addressId) }) {
                 it[AddressesTable.city] = request.city.trim()
@@ -62,7 +66,7 @@ internal class AddressService {
             val row = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
             if (row[AddressesTable.userId].toString() != userId) {
-                throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+                throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
             }
             val isInActiveOrder = OrdersTable.selectAll().where {
                 (OrdersTable.deliveryAddressId eq uuidFrom(addressId)) and

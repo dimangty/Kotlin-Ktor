@@ -19,10 +19,16 @@ import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -1229,6 +1235,41 @@ class ApplicationTest {
     }
 
     @Test
+    fun foreignUserPutDeleteAddressReturns404() = testApplication {
+        application { module() }
+
+        val userA = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"addrowner@example.com","password":"S3cret!pass","fullName":"Addr Owner","phone":"+79130000810"}""",
+        )
+        val tokenA = userA.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(tokenA)
+
+        val userB = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"addrforeign@example.com","password":"S3cret!pass","fullName":"Addr Foreign","phone":"+79130000811"}""",
+        )
+        val tokenB = userB.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(tokenB)
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tverskaya","house":"1","apartment":"1"}""", tokenA)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        val putForeign = client.put("/api/v1/addresses/$addressId") {
+            contentType(ContentType.Application.Json)
+            bearerAuth(tokenB)
+            setBody("""{"city":"SPB","street":"Nevsky","house":"2","apartment":"3"}""")
+        }
+        assertEquals(HttpStatusCode.NotFound, putForeign.status)
+        assertEquals("ADDRESS_NOT_FOUND", putForeign.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+
+        val deleteForeign = client.delete("/api/v1/addresses/$addressId") { bearerAuth(tokenB) }
+        assertEquals(HttpStatusCode.NotFound, deleteForeign.status)
+        assertEquals("ADDRESS_NOT_FOUND", deleteForeign.bodyJson().jsonObject["error"]?.jsonObject?.get("code")?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun cancelOrderReturnsStock() = testApplication {
         application { module() }
 
@@ -1436,6 +1477,63 @@ class ApplicationTest {
         assertEquals(HttpStatusCode.OK, search.status)
         val items = search.bodyJson().jsonObject["items"]?.jsonArray
         assertNotNull(items)
+    }
+
+    @Test
+    fun cancelExpiredOrdersRefundsAuthorizedPayment() = testApplication {
+        application { module() }
+
+        val register = client.postJson(
+            "/api/v1/auth/register",
+            """{"email":"expireauth@example.com","password":"S3cret!pass","fullName":"Expire Auth","phone":"+79130000610"}""",
+        )
+        val accessToken = register.bodyJson().jsonObject["accessToken"]?.jsonPrimitive?.content
+        assertNotNull(accessToken)
+
+        val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+        val before = client.get("/api/v1/products/$productId") { bearerAuth(accessToken) }
+        val stockBefore = before.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+
+        val address = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tverskaya","house":"2","apartment":"3"}""", accessToken)
+        val addressId = address.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(addressId)
+
+        client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", accessToken)
+        val order = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressId","paymentMethod":"CARD"}""", accessToken)
+        assertEquals(HttpStatusCode.Created, order.status)
+        val paymentId = order.bodyJson().jsonObject["paymentId"]?.jsonPrimitive?.content
+        val orderId = order.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
+        assertNotNull(paymentId)
+        assertNotNull(orderId)
+
+        client.post("/api/v1/payments/$paymentId/confirm") { bearerAuth(accessToken) }
+
+        val paymentBefore = client.get("/api/v1/payments/$paymentId") { bearerAuth(accessToken) }
+        assertEquals("AUTHORIZED", paymentBefore.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        runBlocking {
+            withContext(Dispatchers.IO) {
+                transaction {
+                    OrdersTable.update({ OrdersTable.id eq uuidFrom(orderId) }) {
+                        it[OrdersTable.createdAt] = Instant.now().minusSeconds(10800)
+                    }
+                }
+            }
+        }
+
+        runBlocking {
+            OrderService().cancelExpiredOrders(60, 60)
+        }
+
+        val orderAfter = client.get("/api/v1/orders/$orderId") { bearerAuth(accessToken) }
+        assertEquals("CANCELLED", orderAfter.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val paymentAfter = client.get("/api/v1/payments/$paymentId") { bearerAuth(accessToken) }
+        assertEquals("REFUNDED", paymentAfter.bodyJson().jsonObject["status"]?.jsonPrimitive?.content)
+
+        val after = client.get("/api/v1/products/$productId") { bearerAuth(accessToken) }
+        val stockAfter = after.bodyJson().jsonObject["stock"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+        assertEquals(stockBefore, stockAfter)
     }
 
     private fun hmacHex(secret: String, body: String): String {

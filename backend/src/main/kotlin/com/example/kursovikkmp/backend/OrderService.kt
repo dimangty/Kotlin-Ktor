@@ -9,10 +9,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
-import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.coalesce
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.andWhere
+import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.innerJoin
+import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 
 private val orderJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
@@ -39,7 +47,7 @@ internal class OrderService {
                 val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(request.deliveryAddressId) }.singleOrNull()
                     ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
                 if (address[AddressesTable.userId].toString() != userId) {
-                    throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+                    throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
                 }
 
                 val sortedProductIds = cartItems.map { it[CartItemsTable.productId] }.distinct()
@@ -226,15 +234,7 @@ internal class OrderService {
             row[OrdersTable.paymentId]?.let { paymentId ->
                 val paymentRow = PaymentsTable.selectAll().where { PaymentsTable.id eq paymentId }.singleOrNull()
                 if (paymentRow != null) {
-                    val paymentStatus = PaymentStatus.valueOf(paymentRow[PaymentsTable.status])
-                    val nextPaymentStatus = if (paymentStatus == PaymentStatus.CAPTURED || paymentStatus == PaymentStatus.AUTHORIZED) {
-                        PaymentStatus.REFUNDED
-                    } else {
-                        PaymentStatus.CANCELLED
-                    }
-                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
-                        it[PaymentsTable.status] = nextPaymentStatus.name
-                    }
+                    finalizePaymentOnCancel(paymentId, PaymentStatus.valueOf(paymentRow[PaymentsTable.status]))
                 }
             }
             OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
@@ -282,9 +282,7 @@ internal class OrderService {
                 }
                 returnOrderStock(orderId.toString())
                 row[OrdersTable.paymentId]?.let { paymentId ->
-                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
-                        it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
-                    }
+                    finalizePaymentOnCancel(paymentId, PaymentStatus.PENDING)
                 }
                 cancelled++
             }
@@ -306,14 +304,24 @@ internal class OrderService {
                 }
                 returnOrderStock(orderId.toString())
                 row[OrdersTable.paymentId]?.let { paymentId ->
-                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
-                        it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
-                    }
+                    finalizePaymentOnCancel(paymentId, PaymentStatus.AUTHORIZED)
                 }
                 cancelled++
             }
         }
         cancelled
+    }
+
+    private fun finalizePaymentOnCancel(paymentId: java.util.UUID, paymentStatus: PaymentStatus) {
+        val nextStatus = when (paymentStatus) {
+            PaymentStatus.CAPTURED -> PaymentStatus.REFUNDED
+            PaymentStatus.AUTHORIZED -> PaymentStatus.REFUNDED
+            PaymentStatus.PENDING -> PaymentStatus.CANCELLED
+            else -> return
+        }
+        PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+            it[PaymentsTable.status] = nextStatus.name
+        }
     }
 
     fun returnOrderStock(orderId: String) {
@@ -323,6 +331,15 @@ internal class OrderService {
             ProductsTable.update({ ProductsTable.id eq itemRow[OrderItemsTable.productId] }) {
                 it[ProductsTable.stock] = restoredStock
             }
+        }
+    }
+
+    suspend fun cleanupExpiredIdempotencyKeys(olderThanSeconds: Long): Int = withContext(Dispatchers.IO) {
+        transaction {
+            val cutoff = Instant.now().minusSeconds(olderThanSeconds)
+            val expired = IdempotencyKeysTable.selectAll().where { IdempotencyKeysTable.createdAt less cutoff }.count()
+            IdempotencyKeysTable.deleteWhere { IdempotencyKeysTable.createdAt less cutoff }
+            expired.toInt()
         }
     }
 }

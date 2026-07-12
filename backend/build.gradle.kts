@@ -49,6 +49,7 @@ dependencies {
     implementation(libs.postgresql)
     implementation(libs.password4j)
     implementation(libs.jwks.rsa)
+    implementation(libs.java.jwt)
     implementation(libs.jedis)
     implementation(libs.logback.classic)
     // H2 для fallback при локальном запуске без PostgreSQL

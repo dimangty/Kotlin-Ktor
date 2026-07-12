@@ -5,9 +5,13 @@ import java.sql.SQLException
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 
 internal class UserService(
     private val keycloak: KeycloakAuthBackend?,
@@ -15,6 +19,124 @@ internal class UserService(
     private val sessions: TokenService,
 ) {
     private val localAuthEnabled = config.authBackend == "local"
+
+    suspend fun login(request: LoginRequest): TokenResponse = withContext(Dispatchers.IO) {
+        keycloak?.let {
+            return@withContext it.login(request, uuid())
+        }
+        requireConfiguredAuthBackend()
+        val user = transaction {
+            UsersTable.selectAll().where { UsersTable.email eq request.email.trim().lowercase() }
+                .singleOrNull()?.toUserRecord()
+                ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+        }
+        if (!Passwords.verify(request.password, user.passwordHash)) {
+            throw ApiException(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS", "Invalid credentials")
+        }
+        sessions.issue(user.id).toResponse(user.id)
+    }
+
+    suspend fun refresh(request: RefreshRequest): TokenResponse = withContext(Dispatchers.IO) {
+        keycloak?.let { return@withContext it.refresh(request.refreshToken) }
+        requireConfiguredAuthBackend()
+        val userId = sessions.refresh(request.refreshToken)
+        sessions.issue(userId).toResponse(userId)
+    }
+
+    suspend fun logout(userId: String, refreshToken: String?) = withContext(Dispatchers.IO) {
+        val kc = keycloak
+        if (kc != null) {
+            if (refreshToken != null) {
+                kc.logout(refreshToken)
+            } else {
+                kc.logoutAllSessions(userId)
+            }
+        } else {
+            sessions.logout(userId, refreshToken)
+        }
+    }
+
+    suspend fun register(request: RegisterRequest): TokenResponse = withContext(Dispatchers.IO) {
+        validateEmail(request.email)
+        validatePhone(request.phone)
+        validatePassword(request.password)
+        requireConfiguredAuthBackend()
+        val email = request.email.trim().lowercase()
+        transaction {
+            val existing = UsersTable.selectAll().where { UsersTable.email eq email }.singleOrNull()
+            if (existing != null) {
+                throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+            }
+        }
+        val kc = keycloak
+        if (kc != null) {
+            val clientUserId = uuid()
+            val realUserId = kc.createKeycloakUser(request, clientUserId)
+            try {
+                val adminFlag = transaction {
+                    isAdminEmail(email) && !anyAdminExistsInDb()
+                }
+                insertUserHandlingAdminRace(realUserId, email, "", request.fullName.trim(), request.phone.trim(), adminFlag)
+            } catch (e: ApiException) {
+                runCatching { kc.deleteKeycloakUser(realUserId) }
+                    .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                throw e
+            } catch (e: Exception) {
+                runCatching { kc.deleteKeycloakUser(realUserId) }
+                    .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                throw e
+            }
+            try {
+                kc.login(LoginRequest(request.email, request.password), realUserId)
+            } catch (e: Exception) {
+                runCatching { kc.deleteKeycloakUser(realUserId) }
+                    .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                transaction {
+                    UsersTable.deleteWhere { UsersTable.id eq uuidFrom(realUserId) }
+                }
+                throw e
+            }
+        } else {
+            val newUserId = uuid()
+            val adminFlag = transaction {
+                isAdminEmail(email) && !anyAdminExistsInDb()
+            }
+            val userId = insertUserHandlingAdminRace(newUserId, email, Passwords.hash(request.password), request.fullName.trim(), request.phone.trim(), adminFlag)
+            sessions.issue(userId).toResponse(userId)
+        }
+    }
+
+    private fun insertUserHandlingAdminRace(userId: String, email: String, passwordHash: String, fullName: String, phone: String, isAdmin: Boolean): String {
+        try {
+            transaction {
+                insertUser(userId, email, passwordHash, fullName, phone, isAdmin)
+            }
+            return userId
+        } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+            val sqlState = (e.cause as? java.sql.SQLException)?.sqlState
+            if (sqlState == "23505") {
+                if (isAdmin) {
+                    return insertUserHandlingAdminRace(userId, email, passwordHash, fullName, phone, false)
+                }
+                throw ApiException(HttpStatusCode.Conflict, "EMAIL_ALREADY_EXISTS", "Email already exists")
+            }
+            throw ApiException(HttpStatusCode.InternalServerError, "DB_ERROR", "Unexpected database error: $sqlState")
+        }
+    }
+
+    private fun insertUser(id: String, email: String, passwordHash: String, fullName: String, phone: String, isAdmin: Boolean) {
+        UsersTable.insert {
+            it[UsersTable.id] = uuidFrom(id)
+            it[UsersTable.email] = email
+            it[UsersTable.passwordHash] = passwordHash
+            it[UsersTable.fullName] = fullName
+            it[UsersTable.phone] = phone
+            it[UsersTable.avatarUrl] = null
+            it[UsersTable.defaultAddressId] = null
+            it[UsersTable.isAdmin] = isAdmin
+            it[UsersTable.createdAt] = nowInstant()
+        }
+    }
 
     suspend fun userByAccessToken(accessToken: String): UserRecord = withContext(Dispatchers.IO) {
         keycloak?.principal(accessToken)?.let { principal ->
@@ -129,7 +251,7 @@ internal class UserService(
                 val address = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()
                     ?: throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
                 if (address[AddressesTable.userId].toString() != userId) {
-                    throw ApiException(HttpStatusCode.Forbidden, "ADDRESS_FORBIDDEN", "Address belongs to another user")
+                    throw ApiException(HttpStatusCode.NotFound, "ADDRESS_NOT_FOUND", "Address not found")
                 }
             }
             UsersTable.update({ UsersTable.id eq uuidFrom(userId) }) {

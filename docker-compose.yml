@@ -31,10 +31,12 @@ services:
       ADMIN_AUDIT_LOG_PATH: /var/log/shopkmp/shopkmp.admin-audit.log
       REDIS_URL: redis://redis:6379
       TRUSTED_PROXIES: ""
+      JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/opt/app/truststore.jks -Djavax.net.ssl.trustStorePassword=changeit"
     volumes:
       # Ktor backend пишет JSON access-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
       - app_logs:/var/log/shopkmp
       - uploads_data:/var/uploads/shopkmp
+      - keycloak_tls:/etc/keycloak-tls:ro
     depends_on:
       postgres:
         condition: service_healthy
