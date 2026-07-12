@@ -14,7 +14,11 @@ import org.jetbrains.exposed.sql.update
 import java.sql.SQLException
 import java.time.Instant
 
+/**
+ * Сервис платежей: просмотр, подтверждение, обработка вебхуков шлюза и возвраты.
+ */
 internal class PaymentService(private val orderService: OrderService, private val paymentGateway: PaymentGatewayClient) {
+    /** Платёж пользователя; чужой платёж не раскрывается (тот же 404, что и несуществующий). */
     suspend fun getPayment(userId: String, paymentId: String): PaymentDto = withContext(Dispatchers.IO) {
         transaction {
             val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.singleOrNull()
@@ -26,6 +30,12 @@ internal class PaymentService(private val orderService: OrderService, private va
         }
     }
 
+    /**
+     * Подтверждение платежа в статусе PENDING.
+     * Оплата при получении сразу переводится в CAPTURED, а заказ — в PAID;
+     * карта/СБП переводятся в AUTHORIZED, клиенту возвращается URL страницы оплаты,
+     * итоговый статус придёт вебхуком от шлюза.
+     */
     suspend fun confirmPayment(userId: String, paymentId: String): PaymentConfirmResponse = withContext(Dispatchers.IO) {
         transaction {
             val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.forUpdate().singleOrNull()
@@ -70,6 +80,12 @@ internal class PaymentService(private val orderService: OrderService, private va
         }
     }
 
+    /**
+     * Атомарная обработка вебхука платёжного шлюза. Возвращает false,
+     * если вебхук с таким id уже обработан (идемпотентность обеспечивается
+     * уникальным индексом: вставка webhookId и смена статуса в одной транзакции).
+     * CAPTURED переводит заказ в PAID; FAILED помечает платёж неуспешным.
+     */
     suspend fun paymentWebhookAtomic(request: PaymentWebhookRequest, webhookId: String): Boolean = withContext(Dispatchers.IO) {
         transaction {
             try {
@@ -107,6 +123,12 @@ internal class PaymentService(private val orderService: OrderService, private va
         }
     }
 
+    /**
+     * Возврат платежа (admin) в статусе CAPTURED или AUTHORIZED.
+     * Связанный незавершённый заказ отменяется с возвратом остатков на склад.
+     * Вызов шлюза выполняется между транзакциями; при неудаче платёж
+     * помечается REFUND_PENDING для повторной обработки.
+     */
     suspend fun refundPayment(paymentId: String): PaymentDto = withContext(Dispatchers.IO) {
         val paymentInfo = transaction {
             val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.forUpdate().singleOrNull()
@@ -147,6 +169,7 @@ internal class PaymentService(private val orderService: OrderService, private va
         }
     }
 
+    /** Удаляет записи об обработанных вебхуках старше заданного возраста. */
     suspend fun cleanupExpiredWebhooks(olderThanSeconds: Long): Int = withContext(Dispatchers.IO) {
         transaction {
             val cutoff = Instant.now().minusSeconds(olderThanSeconds)

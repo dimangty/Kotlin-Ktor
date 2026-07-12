@@ -10,6 +10,7 @@ import org.jetbrains.exposed.sql.javatime.timestamp
 // отдельно через ALTER TABLE в Flyway-миграциях, а в Exposed — как plain uuid.
 // Временные метки — timestamptz (V7), Exposed timestamp с java-time.
 
+/** Пользователи. Уникальный email; is_admin — роль администратора. */
 internal object UsersTable : Table("users") {
     val id = uuid("id")
     val email = varchar("email", 255)
@@ -26,6 +27,7 @@ internal object UsersTable : Table("users") {
     }
 }
 
+/** Категории каталога с иерархией через parent_id (self-reference). */
 internal object CategoriesTable : Table("categories") {
     val id = uuid("id")
     val name = varchar("name", 255)
@@ -35,6 +37,7 @@ internal object CategoriesTable : Table("categories") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Товары: цена/скидочная цена, остаток, рейтинг и счётчик продаж за 30 дней. */
 internal object ProductsTable : Table("products") {
     val id = uuid("id")
     val categoryId = reference("category_id", CategoriesTable.id, onDelete = ReferenceOption.RESTRICT)
@@ -50,6 +53,7 @@ internal object ProductsTable : Table("products") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Изображения товара с порядком сортировки; удаляются каскадно вместе с товаром. */
 internal object ProductImagesTable : Table("product_images") {
     val id = integer("id").autoIncrement()
     val productId = reference("product_id", ProductsTable.id, onDelete = ReferenceOption.CASCADE)
@@ -58,6 +62,7 @@ internal object ProductImagesTable : Table("product_images") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Позиции корзины: одна строка на пару пользователь+товар; price_snapshot — цена на момент добавления. */
 internal object CartItemsTable : Table("cart_items") {
     val id = integer("id").autoIncrement()
     val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -70,6 +75,7 @@ internal object CartItemsTable : Table("cart_items") {
     }
 }
 
+/** Адреса доставки пользователя. */
 internal object AddressesTable : Table("addresses") {
     val id = uuid("id")
     val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -81,6 +87,7 @@ internal object AddressesTable : Table("addresses") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Заказы: статус, сумма, снимок адреса доставки и ссылка на платёж (plain uuid из-за циклического FK). */
 internal object OrdersTable : Table("orders") {
     val id = uuid("id")
     val number = integer("number")
@@ -95,6 +102,7 @@ internal object OrdersTable : Table("orders") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Позиции заказа со снимками имени и цены товара — история не зависит от изменений каталога. */
 internal object OrderItemsTable : Table("order_items") {
     val id = integer("id").autoIncrement()
     val orderId = reference("order_id", OrdersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -105,6 +113,7 @@ internal object OrderItemsTable : Table("order_items") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Платежи по заказам: способ, статус и id транзакции платёжного шлюза. */
 internal object PaymentsTable : Table("payments") {
     val id = uuid("id")
     val orderId = reference("order_id", OrdersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -116,6 +125,7 @@ internal object PaymentsTable : Table("payments") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Отзывы на товары: не более одного отзыва пользователя на товар (уникальный индекс). */
 internal object ReviewsTable : Table("reviews") {
     val id = uuid("id")
     val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -129,6 +139,7 @@ internal object ReviewsTable : Table("reviews") {
     }
 }
 
+/** PIN-коды устройств: хеш PIN, счётчики неудачных попыток и блокировок. Одно устройство — один PIN. */
 internal object DevicePinsTable : Table("device_pins") {
     val id = uuid("id")
     val userId = reference("user_id", UsersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -147,12 +158,14 @@ internal object DevicePinsTable : Table("device_pins") {
     }
 }
 
+/** Обработанные вебхуки платёжного шлюза — защита от повторной обработки. */
 internal object ProcessedWebhooksTable : Table("processed_webhooks") {
     val webhookId = varchar("webhook_id", 255)
     val processedAt = timestamp("processed_at")
     override val primaryKey = PrimaryKey(webhookId)
 }
 
+/** Сохранённые ответы идемпотентных запросов (ключ + пользователь + эндпоинт). */
 internal object IdempotencyKeysTable : Table("idempotency_keys") {
     val key = varchar("key", 255)
     val userId = uuid("user_id")

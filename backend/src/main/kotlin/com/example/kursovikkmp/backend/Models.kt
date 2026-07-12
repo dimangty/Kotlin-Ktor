@@ -5,6 +5,10 @@ import java.math.BigDecimal
 import java.time.Instant
 import kotlinx.serialization.Serializable
 
+/**
+ * Доменное исключение API: HTTP-статус, машинный код ошибки, сообщение
+ * и необязательные детали. Преобразуется в JSON-ответ плагином StatusPages.
+ */
 internal class ApiException(
     val status: HttpStatusCode,
     val code: String,
@@ -12,9 +16,11 @@ internal class ApiException(
     val details: Map<String, String>? = null,
 ) : RuntimeException(message)
 
+/** Обёртка единого формата ошибок API: { "error": { ... } }. */
 @Serializable
 internal data class ApiErrorResponse(val error: ApiError)
 
+/** Тело ошибки: машинный код, сообщение, traceId для поиска в логах, детали. */
 @Serializable
 internal data class ApiError(
     val code: String,
@@ -22,6 +28,8 @@ internal data class ApiError(
     val traceId: String,
     val details: Map<String, String>? = null,
 )
+
+// ---------- Аутентификация и сессии ----------
 
 @Serializable
 internal data class RegisterRequest(val email: String, val password: String, val fullName: String, val phone: String)
@@ -35,6 +43,7 @@ internal data class RefreshRequest(val refreshToken: String)
 @Serializable
 internal data class LogoutRequest(val refreshToken: String? = null)
 
+/** Ответ на вход/регистрацию/refresh: пара токенов и срок жизни access-токена в секундах. */
 @Serializable
 internal data class TokenResponse(val userId: String, val accessToken: String, val refreshToken: String, val expiresIn: Int)
 
@@ -103,6 +112,8 @@ internal data class AvatarRequest(val avatarUrl: String)
 @Serializable
 internal data class ChangePasswordRequest(val oldPassword: String, val newPassword: String)
 
+// ---------- Каталог ----------
+
 @Serializable
 internal data class CategoryDto(val id: String, val name: String, val parentId: String?, val iconUrl: String, val sortOrder: Int)
 
@@ -139,11 +150,14 @@ internal data class ProductSummaryDto(
     val reviewsCount: Int = 0,
 )
 
+/** Универсальная страница результатов для списочных эндпоинтов. */
 @Serializable
 internal data class PageResponse<T>(val items: List<T>, val page: Int, val size: Int, val totalPages: Int, val totalItems: Int)
 
 @Serializable
 internal data class StockPatchRequest(val delta: Int)
+
+// ---------- Корзина ----------
 
 @Serializable
 internal data class AddCartItemRequest(val productId: String, val quantity: Int)
@@ -161,6 +175,7 @@ internal data class CartDto(
     val updatedAt: String,
 )
 
+/** Позиция корзины. priceSnapshot — цена на момент добавления товара в корзину. */
 @Serializable
 internal data class CartItemDto(
     val productId: String,
@@ -172,9 +187,13 @@ internal data class CartItemDto(
     val isAvailable: Boolean = true,
 )
 
+// ---------- Заказы и платежи ----------
+
+/** Жизненный цикл заказа: CREATED → PAID → ASSEMBLING → DELIVERING → COMPLETED (или CANCELLED). */
 @Serializable
 internal enum class OrderStatus { CREATED, PAID, ASSEMBLING, DELIVERING, COMPLETED, CANCELLED }
 
+/** Способ оплаты: карта, СБП или при получении. */
 @Serializable
 internal enum class PaymentMethod { CARD, SBP, ON_DELIVERY }
 
@@ -227,6 +246,10 @@ internal data class UpsertAddressRequest(
     val comment: String? = null,
 )
 
+/**
+ * Жизненный цикл платежа: PENDING → AUTHORIZED → CAPTURED;
+ * REFUND_PENDING/REFUNDED — возврат средств, FAILED/CANCELLED — неуспех или отмена.
+ */
 @Serializable
 internal enum class PaymentStatus { PENDING, AUTHORIZED, CAPTURED, REFUND_PENDING, REFUNDED, FAILED, CANCELLED }
 
@@ -247,8 +270,11 @@ internal data class PaymentConfirmResponse(val paymentId: String, val status: Pa
 @Serializable
 internal enum class PaymentWebhookStatus { CAPTURED, FAILED }
 
+/** Тело вебхука платёжного шлюза о результате оплаты. */
 @Serializable
 internal data class PaymentWebhookRequest(val paymentId: String, val status: PaymentWebhookStatus, val transactionId: String? = null)
+
+// ---------- Отзывы ----------
 
 @Serializable
 internal data class ReviewDto(
@@ -294,6 +320,9 @@ internal data class UpdateProductRequest(
     val imageUrls: List<String>? = null,
 )
 
+// ---------- Внутренние записи (не сериализуются в API напрямую) ----------
+
+/** Запись пользователя из БД; passwordHash пуст в режиме Keycloak. */
 internal data class UserRecord(
     val id: String,
     val email: String,
@@ -323,6 +352,7 @@ internal data class ProductRecord(
     val createdAt: Instant = Instant.EPOCH,
     val reviewsCount: Int = 0,
 ) {
+    /** Фактическая цена продажи: скидочная, если задана, иначе базовая. */
     fun salePrice(): BigDecimal = discountPrice ?: price
     fun toDto() = ProductDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, isActive, reviewsCount)
     fun toSummaryDto() = ProductSummaryDto(id, categoryId, name, description, price, discountPrice, stock, rating, imageUrls, reviewsCount)
@@ -392,6 +422,10 @@ internal data class ReviewRecord(
     fun toDto(authorName: String) = ReviewDto(id, userId, authorName, productId, rating, text, createdAt.toString())
 }
 
+/**
+ * Сериализует BigDecimal в JSON-строку (а не число), чтобы избежать
+ * потери точности денежных сумм на стороне клиентов.
+ */
 private object BigDecimalAsStringSerializer : kotlinx.serialization.KSerializer<BigDecimal> {
     override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor(
         "BigDecimalAsString",

@@ -17,9 +17,16 @@ import org.jetbrains.exposed.sql.update
 
 private val cartJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
+/** Сервис корзины: добавление, изменение, удаление позиций и подсчёт итога. */
 internal class CartService {
+    /** Текущая корзина пользователя. */
     suspend fun getCart(userId: String): CartDto = withContext(Dispatchers.IO) { buildCart(userId) }
 
+    /**
+     * Добавляет товар в корзину (или увеличивает количество уже добавленного).
+     * Количество не может превышать остаток на складе; цена фиксируется снимком.
+     * При заголовке Idempotency-Key повторный запрос возвращает сохранённый ответ.
+     */
     suspend fun addCartItem(userId: String, request: AddCartItemRequest, idempotencyKey: String? = null): CartDto = withContext(Dispatchers.IO) {
         if (request.quantity <= 0) {
             throw ApiException(HttpStatusCode.BadRequest, "INVALID_QUANTITY", "Quantity must be positive")
@@ -63,6 +70,8 @@ internal class CartService {
                         it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
                     }
                 } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                    // Гонка параллельных вставок одной позиции: другой запрос успел первым —
+                    // объединяем количества обновлением существующей строки.
                     val currentRow = CartItemsTable.selectAll().where {
                         (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(request.productId))
                     }.single()
@@ -93,6 +102,7 @@ internal class CartService {
         }
     }
 
+    /** Задаёт количество позиции; ноль или меньше удаляет позицию из корзины. */
     suspend fun updateCartItem(userId: String, productId: String, request: UpdateCartItemRequest): CartDto = withContext(Dispatchers.IO) {
         transaction {
             if (request.quantity <= 0) {
@@ -126,6 +136,7 @@ internal class CartService {
         }
     }
 
+    /** Удаляет позицию из корзины. */
     suspend fun removeCartItem(userId: String, productId: String): CartDto = withContext(Dispatchers.IO) {
         transaction {
             CartItemsTable.deleteWhere {
@@ -135,12 +146,17 @@ internal class CartService {
         }
     }
 
+    /** Полностью очищает корзину пользователя. */
     suspend fun clearCart(userId: String) = withContext(Dispatchers.IO) {
         transaction {
             CartItemsTable.deleteWhere { CartItemsTable.userId eq uuidFrom(userId) }
         }
     }
 
+    /**
+     * Собирает DTO корзины: позиции удалённых/неактивных товаров помечаются
+     * isAvailable=false и не входят в итоговую сумму, но остаются видимыми клиенту.
+     */
     private fun buildCart(userId: String): CartDto {
         return transaction {
             val cartRows = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.toList()

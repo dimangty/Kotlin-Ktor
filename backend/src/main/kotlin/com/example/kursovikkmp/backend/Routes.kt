@@ -30,6 +30,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
+/** Публичные auth-маршруты (не требуют токена): регистрация, вход, refresh, вход по PIN. */
 internal fun Route.authPublicRoutes(userService: UserService) {
     route("/auth") {
         post("/register") {
@@ -48,6 +49,7 @@ internal fun Route.authPublicRoutes(userService: UserService) {
     }
 }
 
+/** Защищённые auth-маршруты: сессия, выход и управление PIN-кодами устройств. */
 internal fun Route.authProtectedRoutes(userService: UserService) {
     route("/auth") {
         get("/session") {
@@ -90,6 +92,7 @@ internal fun Route.authProtectedRoutes(userService: UserService) {
     }
 }
 
+/** Маршруты профиля текущего пользователя: чтение, обновление, аватар, смена пароля. */
 internal fun Route.userRoutes(userService: UserService) {
     route("/users/me") {
         get {
@@ -99,6 +102,8 @@ internal fun Route.userRoutes(userService: UserService) {
             val user = call.requireUser(userService)
             call.respond(userService.updateProfile(user.id, call.receive()))
         }
+        // Загрузка аватара: принимает либо multipart-файл (с проверкой размера и
+        // формата по магическим байтам), либо JSON с готовым URL.
         put("/avatar") {
             val user = call.requireUser(userService)
             val avatarUrl = if (call.request.headers[HttpHeaders.ContentType]?.contains("multipart/form-data") == true) {
@@ -143,6 +148,7 @@ internal fun Route.userRoutes(userService: UserService) {
     }
 }
 
+/** Публичные маршруты категорий каталога. */
 internal fun Route.categoryRoutes(catalogService: CatalogService) {
     route("/categories") {
         get {
@@ -157,6 +163,7 @@ internal fun Route.categoryRoutes(catalogService: CatalogService) {
     }
 }
 
+/** Публичные маршруты товаров: поиск, популярные, списки, карточка и отзывы. */
 internal fun Route.productPublicRoutes(catalogService: CatalogService, searchService: SearchService, reviewService: ReviewService) {
     route("/products") {
         get("/search") {
@@ -199,6 +206,10 @@ internal fun Route.productPublicRoutes(catalogService: CatalogService, searchSer
     }
 }
 
+/**
+ * Защищённые маршруты товаров: изменение остатков и CRUD товаров (только admin),
+ * создание отзывов. Все административные действия пишутся в audit-лог.
+ */
 internal fun Route.productProtectedRoutes(userService: UserService, catalogService: CatalogService, reviewService: ReviewService, adminAuditLog: AdminAuditLog) {
     route("/products") {
         patch("/{id}/stock") {
@@ -240,6 +251,7 @@ internal fun Route.productProtectedRoutes(userService: UserService, catalogServi
     }
 }
 
+/** Маршруты корзины текущего пользователя. Добавление позиции поддерживает Idempotency-Key. */
 internal fun Route.cartRoutes(userService: UserService, cartService: CartService) {
     route("/cart") {
         get {
@@ -267,6 +279,10 @@ internal fun Route.cartRoutes(userService: UserService, cartService: CartService
     }
 }
 
+/**
+ * Маршруты заказов: создание (с Idempotency-Key), список, карточка, отмена;
+ * смена статуса доступна только администратору и записывается в audit-лог.
+ */
 internal fun Route.orderRoutes(userService: UserService, orderService: OrderService, adminAuditLog: AdminAuditLog) {
     route("/orders") {
         post {
@@ -304,6 +320,7 @@ internal fun Route.orderRoutes(userService: UserService, orderService: OrderServ
     }
 }
 
+/** Маршруты адресов доставки текущего пользователя (CRUD). */
 internal fun Route.addressRoutes(userService: UserService, addressService: AddressService) {
     route("/addresses") {
         get {
@@ -326,6 +343,10 @@ internal fun Route.addressRoutes(userService: UserService, addressService: Addre
     }
 }
 
+/**
+ * Публичный вебхук платёжного шлюза. Запрос принимается только с корректной
+ * HMAC-подписью; повторная доставка того же webhookId отклоняется (идемпотентность).
+ */
 internal fun Route.paymentPublicRoutes(paymentService: PaymentService, appConfig: AppConfig? = null) {
     route("/payments") {
         post("/webhook") {
@@ -340,6 +361,7 @@ internal fun Route.paymentPublicRoutes(paymentService: PaymentService, appConfig
     }
 }
 
+/** Защищённые маршруты платежей: просмотр, подтверждение; возврат — только admin. */
 internal fun Route.paymentProtectedRoutes(userService: UserService, paymentService: PaymentService, adminAuditLog: AdminAuditLog) {
     route("/payments") {
         get("/{id}") {
@@ -360,6 +382,7 @@ internal fun Route.paymentProtectedRoutes(userService: UserService, paymentServi
     }
 }
 
+/** Удаление отзыва: доступно автору отзыва или администратору. */
 internal fun Route.reviewRoutes(userService: UserService, reviewService: ReviewService) {
     delete("/reviews/{id}") {
         val user = call.requireUser(userService)
@@ -368,15 +391,23 @@ internal fun Route.reviewRoutes(userService: UserService, reviewService: ReviewS
     }
 }
 
+/** Обязательный path-параметр; при отсутствии — 400 PATH_PARAMETER_REQUIRED. */
 private fun ApplicationCall.requiredPath(name: String): String =
     parameters[name] ?: throw ApiException(HttpStatusCode.BadRequest, "PATH_PARAMETER_REQUIRED", "$name is required")
 
+/** traceId текущего запроса (для audit-лога). */
 private fun ApplicationCall.traceId(): String =
     attributes.getOrNull(TraceIdKey) ?: uuid()
 
+/** Целочисленный query-параметр со значением по умолчанию. */
 private fun ApplicationCall.queryInt(name: String, default: Int): Int =
     request.queryParameters[name]?.toIntOrNull() ?: default
 
+/**
+ * Возвращает аутентифицированного пользователя запроса.
+ * Сначала используется JWTPrincipal, проставленный плагином Keycloak;
+ * иначе токен берётся из заголовка Authorization и проверяется вручную.
+ */
 private suspend fun ApplicationCall.requireUser(userService: UserService): UserRecord {
     val principal = principal<JWTPrincipal>()
     if (principal != null) {
@@ -393,6 +424,7 @@ private suspend fun ApplicationCall.requireUser(userService: UserService): UserR
     return userService.userByAccessToken(token)
 }
 
+/** Как [requireUser], но дополнительно требует роль admin (иначе 403 FORBIDDEN). */
 private suspend fun ApplicationCall.requireAdmin(userService: UserService): UserRecord {
     val principal = principal<JWTPrincipal>()
     if (principal != null) {
@@ -411,6 +443,7 @@ private suspend fun ApplicationCall.requireAdmin(userService: UserService): User
     return user
 }
 
+/** Извлекает роли из claim'ов realm_access и resource_access токена Keycloak. */
 internal fun extractRolesFromJWTPrincipal(principal: JWTPrincipal): Set<String> {
     val roles = mutableSetOf<String>()
     val realmAccess = principal.payload.getClaim("realm_access").asMap()
@@ -436,6 +469,12 @@ private fun webhookSecret(appConfig: AppConfig? = null): String? =
 
 private val webhookMaxAgeSeconds = AppConstants.WEBHOOK_MAX_AGE_SECONDS
 
+/**
+ * Проверяет подлинность вебхука платёжного шлюза:
+ * подпись HMAC-SHA256 от строки "timestamp:webhookId:body" секретом PAYMENT_WEBHOOK_SECRET.
+ * Временная метка старше WEBHOOK_MAX_AGE_SECONDS отклоняется (защита от replay-атак),
+ * подпись сравнивается за постоянное время. Возвращает webhookId для проверки идемпотентности.
+ */
 private suspend fun validateWebhookSignature(call: ApplicationCall, body: String, appConfig: AppConfig? = null): String {
     val secret = webhookSecret(appConfig)
         ?: throw ApiException(
@@ -467,6 +506,7 @@ private fun hmacSha256Hex(secret: String, body: String): String {
     return mac.doFinal(body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }
 
+/** Сохраняет файл аватара в каталог uploads/users/<userId>. */
 private fun saveAvatar(userId: String, fileName: String, data: ByteArray?) {
     if (data == null) return
     val baseDir = System.getenv("UPLOADS_DIR")?.let { java.nio.file.Path.of(it) }
@@ -476,6 +516,7 @@ private fun saveAvatar(userId: String, fileName: String, data: ByteArray?) {
     java.nio.file.Files.write(userDir.resolve(fileName), data)
 }
 
+/** Читает поток с ограничением размера; при превышении лимита — 413 FILE_TOO_LARGE. */
 private fun readStreamWithLimit(input: InputStream, maxBytes: Int): ByteArray {
     val buffer = ByteArrayOutputStream()
     val chunk = ByteArray(8192)
@@ -495,12 +536,17 @@ private fun readStreamWithLimit(input: InputStream, maxBytes: Int): ByteArray {
     return buffer.toByteArray()
 }
 
+// Магические байты (сигнатуры) поддерживаемых форматов изображений.
 private val pngSig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 private val jpegSig = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
 private val gif87a = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x37, 0x61)
 private val gif89a = byteArrayOf(0x47, 0x49, 0x46, 0x38, 0x39, 0x61)
 private val webpSig = byteArrayOf(0x52, 0x49, 0x46, 0x46)
 
+/**
+ * Определяет формат изображения по содержимому файла, а не по расширению
+ * или заголовку Content-Type — их клиент может подделать.
+ */
 private fun detectImageFormat(bytes: ByteArray): String? {
     val head = bytes.take(12).toByteArray()
     if (head.size >= 8 && head.copyOfRange(0, 8).contentEquals(pngSig)) return "png"

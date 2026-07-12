@@ -54,6 +54,11 @@ import java.util.UUID
 
 private val logger = LoggerFactory.getLogger("com.example.kursovikkmp.backend.Application")
 
+/**
+ * Точка входа backend-приложения ShopKMP.
+ * Поднимает встроенный сервер Netty на порту из переменной окружения PORT (по умолчанию 8080)
+ * и блокирует поток до остановки сервера.
+ */
 fun main() {
     System.setProperty("java.awt.headless", "true")
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
@@ -62,19 +67,29 @@ fun main() {
     }.start(wait = true)
 }
 
+/** Ключ атрибута запроса, в котором хранится traceId для сквозной трассировки логов и ошибок. */
 internal val TraceIdKey = AttributeKey<String>("TraceId")
 
+/** Спецификация OpenAPI, загружаемая из ресурсов один раз при первом обращении. */
 internal val openApiSpecJson: String by lazy {
     object {}.javaClass.classLoader.getResourceAsStream("openapi.json")?.bufferedReader()?.use { it.readText() }
         ?: error("openapi.json not found in resources")
 }
 
+/** HTML-страница Swagger UI, загружаемая из ресурсов один раз при первом обращении. */
 internal val swaggerUiHtml: String by lazy {
     object {}.javaClass.classLoader.getResourceAsStream("swagger-ui.html")?.bufferedReader()?.use { it.readText() }
         ?: error("swagger-ui.html not found in resources")
 }
 
+/**
+ * Главный модуль Ktor-приложения: инициализация БД и сервисов, установка плагинов
+ * (CORS, аутентификация, обработка ошибок, логирование), запуск фоновых задач
+ * и регистрация всех маршрутов API.
+ */
 fun Application.module() {
+    // Общие настройки сериализации JSON: игнорируем неизвестные поля,
+    // сериализуем значения по умолчанию, null-поля опускаем.
     val appJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -82,6 +97,8 @@ fun Application.module() {
     }
     val appConfig = AppConfig.fromEnvironment()
     DatabaseFactory.init(appConfig)
+    // Keycloak подключается опционально: если KEYCLOAK_URL не задан,
+    // используется локальный TokenService (HS256) — режим для тестов и разработки.
     val keycloak = KeycloakAuthBackend.fromEnvironment()
     val sessions = TokenService()
     val paymentGateway = MockPaymentGatewayClient()
@@ -96,8 +113,10 @@ fun Application.module() {
     val accessLog = AccessLog(System.getenv("ACCESS_LOG_PATH"))
     val adminAuditLog = AdminAuditLog(System.getenv("ADMIN_AUDIT_LOG_PATH"))
 
+    // Scope для фоновых задач: SupervisorJob не даёт падению одной корутины отменить остальные.
     val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // При остановке приложения отменяем фоновые задачи и закрываем файловые логи.
     environment.monitor.subscribe(ApplicationStopping) {
         backgroundScope.cancel()
         accessLog.close()
@@ -106,6 +125,8 @@ fun Application.module() {
     val orderExpiryMinutes = System.getenv("ORDER_EXPIRY_MINUTES")?.toIntOrNull() ?: 15
     val orderAuthorizedExpiryMinutes = System.getenv("ORDER_AUTHORIZED_EXPIRY_MINUTES")?.toIntOrNull() ?: 120
 
+    // Фоновая инициализация OpenSearch: создаём индекс и заполняем его товарами,
+    // если он пуст. Ошибка не критична — поиск переключится на PostgreSQL FTS.
     backgroundScope.launch {
         runCatching {
             val client = OpenSearchClient.instance
@@ -117,6 +138,7 @@ fun Application.module() {
             logger.warn("OpenSearch initialization failed: ${it.message}", it)
         }
     }
+    // Периодическая отмена просроченных заказов (PENDING_PAYMENT / AUTHORIZED).
     backgroundScope.launch {
         while (isActive) {
             runCatching { orderService.cancelExpiredOrders(orderExpiryMinutes, orderAuthorizedExpiryMinutes) }
@@ -125,6 +147,7 @@ fun Application.module() {
         }
     }
 
+    // Периодическая очистка записей об обработанных вебхуках (защита от повторов имеет TTL).
     backgroundScope.launch {
         while (isActive) {
             runCatching { paymentService.cleanupExpiredWebhooks(AppConstants.WEBHOOK_TTL_SECONDS) }
@@ -133,6 +156,7 @@ fun Application.module() {
         }
     }
 
+    // Периодическая очистка устаревших ключей идемпотентности создания заказов.
     backgroundScope.launch {
         while (isActive) {
             runCatching { orderService.cleanupExpiredIdempotencyKeys(AppConstants.IDEMPOTENCY_TTL_SECONDS) }
@@ -145,6 +169,8 @@ fun Application.module() {
     install(ContentNegotiation) {
         json(appJson)
     }
+    // CORS: список разрешённых источников берётся из ALLOWED_ORIGINS;
+    // anyHost() допускается только в окружениях local/test.
     install(CORS) {
         val appEnv = (System.getenv("APP_ENV") ?: System.getProperty("app.env") ?: "").trim().lowercase()
         val corsAllowAll = System.getenv("CORS_ALLOW_ALL")?.equals("true", ignoreCase = true) == true
@@ -177,6 +203,8 @@ fun Application.module() {
         allowMethod(HttpMethod.Patch)
         allowMethod(HttpMethod.Put)
     }
+    // Проверка JWT от Keycloak: подпись валидируется по ключам JWKS (кэш 24 часа),
+    // токен принимается, если clientId присутствует в audience либо в claim "azp".
     if (keycloak != null) {
         val jwkProvider = JwkProviderBuilder(java.net.URI.create("${keycloak.issuer}/protocol/openid-connect/certs").toURL())
             .cached(10, 24, java.util.concurrent.TimeUnit.HOURS)
@@ -196,6 +224,8 @@ fun Application.module() {
             }
         }
     }
+    // Ограничение частоты запросов к чувствительным auth-эндпоинтам
+    // (регистрация, вход, refresh, PIN, смена пароля) — защита от перебора.
     val authRateLimiter = AuthRateLimiter()
     if (appConfig.rateLimitEnabled) {
         intercept(ApplicationCallPipeline.Call) {
@@ -211,6 +241,8 @@ fun Application.module() {
             }
         }
     }
+    // Единый формат ошибок API: любое исключение превращается в JSON с кодом,
+    // сообщением и traceId; необработанные исключения не раскрывают деталей клиенту.
     install(StatusPages) {
         exception<ApiException> { call, cause ->
             call.respondError(cause.status, cause.code, cause.message, cause.details)
@@ -224,6 +256,8 @@ fun Application.module() {
             call.respondError(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Internal error")
         }
     }
+    // Каждому запросу присваивается traceId (попадает в MDC и access-лог),
+    // после обработки в access-лог пишется строка с методом, URI, статусом и длительностью.
     intercept(ApplicationCallPipeline.Monitoring) {
         val startedAt = System.currentTimeMillis()
         val traceId = uuid()
@@ -245,9 +279,11 @@ fun Application.module() {
     }
 
     routing {
+        // Liveness-проверка: сервис запущен и отвечает.
         get("/health") {
             call.respond(mapOf("status" to "UP", "service" to "ShopKMP backend", "time" to now()))
         }
+        // Readiness-проверка: дополнительно проверяет доступность базы данных.
         get("/health/ready") {
             val dbUp = runCatching {
                 transaction { exec("SELECT 1") { } }
@@ -266,6 +302,8 @@ fun Application.module() {
                 )
             }
         }
+        // Мок-изображения товаров: PNG генерируется на лету по имени файла.
+        // Имя проверяется на попытки выхода за пределы каталога (path traversal).
         get("/images/products/{name}") {
             val name = call.parameters["name"] ?: ""
             if (name.contains("..") || name.contains("/") || name.contains("\\")) {
@@ -279,6 +317,8 @@ fun Application.module() {
             }
             call.respondBytes(MockImages.productPng(name), ContentType.Image.PNG)
         }
+        // Публичная раздача загруженных файлов. Каталог users/ исключён —
+        // пользовательские файлы доступны только через защищённый маршрут ниже.
         get("/uploads/{path...}") {
             val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
             if (requestPath.startsWith("users/")) {
@@ -293,6 +333,8 @@ fun Application.module() {
             }
             call.respondFile(file.toFile())
         }
+        // Файлы пользователей (например, аватары) требуют аутентификации:
+        // доступ есть только у владельца файла и администратора.
         if (keycloak != null) {
             authenticate("keycloak-jwt") {
                 get("/uploads/users/{path...}") {
@@ -344,6 +386,8 @@ fun Application.module() {
             call.respondBytes(js, ContentType("application", "javascript"))
         }
 
+        // Все маршруты API версии v1. Защищённая часть оборачивается
+        // в authenticate("keycloak-jwt") только при настроенном Keycloak.
         route("/api/v1") {
             authPublicRoutes(userService)
             if (keycloak != null) {
@@ -360,6 +404,7 @@ fun Application.module() {
     }
 }
 
+/** Регистрирует все маршруты, требующие аутентифицированного пользователя. */
 private fun Route.protectedApi(
     userService: UserService,
     catalogService: CatalogService,
@@ -381,6 +426,7 @@ private fun Route.protectedApi(
     reviewRoutes(userService, reviewService)
 }
 
+/** Отправляет клиенту ошибку в едином формате [ApiErrorResponse] с traceId текущего запроса. */
 private suspend fun ApplicationCall.respondError(
     status: HttpStatusCode,
     code: String,
@@ -399,12 +445,20 @@ internal suspend fun ApplicationCall.respondWithStatus(status: HttpStatusCode, m
     respond(status, message)
 }
 
+/** Генерирует новый случайный UUID в строковом виде. */
 internal fun uuid(): String = UUID.randomUUID().toString()
 
+/** Текущее время в ISO-8601 с точностью до миллисекунд (единый формат меток времени API). */
 internal fun now(): String = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
 
+/** Текущее время как [Instant], усечённое до миллисекунд — для записи в БД. */
 internal fun nowInstant(): Instant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
 
+/**
+ * Отдаёт файл из каталога uploads/users с проверкой прав:
+ * первый сегмент пути должен совпадать с id пользователя, иначе нужна роль admin.
+ * Путь нормализуется для защиты от выхода за пределы каталога загрузок.
+ */
 private suspend fun serveUserUpload(call: ApplicationCall, userId: String, isAdmin: Boolean) {
     val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
     val pathUserId = requestPath.substringBefore('/')

@@ -14,6 +14,11 @@ import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.jetbrains.exposed.sql.update
 
+/**
+ * Сервис пользователей: регистрация, вход (пароль/PIN), профиль, смена пароля,
+ * управление PIN-кодами устройств. Работает в двух режимах:
+ * через Keycloak (если настроен) или через локальный [TokenService] с паролями в БД.
+ */
 internal class UserService(
     private val keycloak: KeycloakAuthBackend?,
     private val config: AppConfig,
@@ -22,6 +27,7 @@ internal class UserService(
     private val logger = LoggerFactory.getLogger(UserService::class.java)
     private val localAuthEnabled = config.authBackend == "local"
 
+    /** Вход по email/паролю. Делегирует Keycloak либо проверяет хеш пароля в локальной БД. */
     suspend fun login(request: LoginRequest): TokenResponse = withContext(Dispatchers.IO) {
         keycloak?.let {
             return@withContext it.login(request, uuid())
@@ -38,6 +44,7 @@ internal class UserService(
         sessions.issue(user.id).toResponse(user.id)
     }
 
+    /** Обновление пары токенов по refresh-токену. */
     suspend fun refresh(request: RefreshRequest): TokenResponse = withContext(Dispatchers.IO) {
         keycloak?.let { return@withContext it.refresh(request.refreshToken) }
         requireConfiguredAuthBackend()
@@ -45,6 +52,7 @@ internal class UserService(
         sessions.issue(userId).toResponse(userId)
     }
 
+    /** Выход: с refresh-токеном завершается одна сессия, без него — все сессии пользователя. */
     suspend fun logout(userId: String, refreshToken: String?) = withContext(Dispatchers.IO) {
         val kc = keycloak
         if (kc != null) {
@@ -58,6 +66,11 @@ internal class UserService(
         }
     }
 
+    /**
+     * Регистрация нового пользователя. В режиме Keycloak пользователь сначала создаётся там,
+     * затем в локальной БД; при любой ошибке созданная запись Keycloak удаляется (компенсация).
+     * Первый пользователь с email из списка администраторов получает флаг isAdmin.
+     */
     suspend fun register(request: RegisterRequest): TokenResponse = withContext(Dispatchers.IO) {
         validateEmail(request.email)
         validatePhone(request.phone)
@@ -108,6 +121,11 @@ internal class UserService(
         }
     }
 
+    /**
+     * Вставка пользователя с обработкой гонки за роль администратора:
+     * уникальный частичный индекс в БД допускает только одного администратора,
+     * поэтому при нарушении уникальности (SQLSTATE 23505) вставка повторяется с isAdmin=false.
+     */
     private fun insertUserHandlingAdminRace(userId: String, email: String, passwordHash: String, fullName: String, phone: String, isAdmin: Boolean): String {
         try {
             transaction {
@@ -117,6 +135,8 @@ internal class UserService(
         } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
             val sqlState = (e.cause as? java.sql.SQLException)?.sqlState
             if (sqlState == "23505") {
+                // Конфликт по индексу администратора — повторяем как обычного пользователя;
+                // конфликт по email — сообщаем о дубликате.
                 if (isAdmin) {
                     return insertUserHandlingAdminRace(userId, email, passwordHash, fullName, phone, false)
                 }
@@ -140,6 +160,11 @@ internal class UserService(
         }
     }
 
+    /**
+     * Возвращает пользователя по access-токену. В режиме Keycloak дополнительно
+     * синхронизирует локальную запись: создаёт её при первом обращении (JIT-провижининг)
+     * и подтягивает роль admin из токена в БД.
+     */
     suspend fun userByAccessToken(accessToken: String): UserRecord = withContext(Dispatchers.IO) {
         keycloak?.principal(accessToken)?.let { principal ->
             transaction {
@@ -222,6 +247,7 @@ internal class UserService(
         transaction { requireUser(userId).toDto() }
     }
 
+    /** Сводка сессии: профиль, признак включённого PIN на устройстве и число позиций в корзине. */
     suspend fun sessionResponse(userId: String, deviceId: String?): SessionResponse = withContext(Dispatchers.IO) {
         transaction {
             val user = requireUser(userId).toDto()
@@ -239,6 +265,10 @@ internal class UserService(
         }
     }
 
+    /**
+     * Обновление профиля (имя, телефон, адрес по умолчанию).
+     * Смена email запрещена; адрес по умолчанию должен принадлежать пользователю.
+     */
     suspend fun updateProfile(userId: String, request: UpdateProfileRequest): UserDto = withContext(Dispatchers.IO) {
         if (request.email != null) {
             throw ApiException(HttpStatusCode.BadRequest, "EMAIL_CHANGE_NOT_ALLOWED", "Email cannot be changed here")
@@ -265,6 +295,7 @@ internal class UserService(
         }
     }
 
+    /** Устанавливает URL аватара после проверки, что он указывает на файлы этого пользователя. */
     suspend fun updateAvatar(userId: String, avatarUrl: String): UserDto = withContext(Dispatchers.IO) {
         validateAvatarUrl(avatarUrl, userId)
         transaction {
@@ -275,6 +306,10 @@ internal class UserService(
         }
     }
 
+    /**
+     * Смена пароля: старый пароль подтверждается повторным входом,
+     * после смены все сессии пользователя завершаются.
+     */
     suspend fun changePassword(userId: String, request: ChangePasswordRequest) = withContext(Dispatchers.IO) {
         validatePassword(request.newPassword)
         val user = transaction { requireUser(userId) }
@@ -296,6 +331,7 @@ internal class UserService(
         sessions.logout(userId, null)
     }
 
+    /** Привязывает PIN-код к устройству. На одно устройство допускается только один PIN. */
     suspend fun createPin(userId: String, request: PinSetRequest) = withContext(Dispatchers.IO) {
         validatePin(request.pin)
         if (request.deviceName.length > 255) {
@@ -332,6 +368,13 @@ internal class UserService(
         }
     }
 
+    /**
+     * Вход по PIN-коду устройства с защитой от перебора:
+     * после PIN_MAX_ATTEMPTS неверных попыток PIN блокируется на PIN_LOCKOUT_SECONDS,
+     * после PIN_MAX_LOCK_COUNT блокировок — удаляется полностью.
+     * Строка блокируется через SELECT ... FOR UPDATE, чтобы счётчики
+     * не искажались при параллельных попытках входа.
+     */
     suspend fun loginByPin(request: PinLoginRequest): TokenResponse = withContext(Dispatchers.IO) {
         val deviceId = parseUuid(request.deviceId)
         var errorToThrow: ApiException? = null
@@ -396,9 +439,11 @@ internal class UserService(
         }
         errorToThrow?.let { throw it }
         val userId = succeededUserId ?: error("unreachable")
+        // Токены выпускаются вне транзакции: через token exchange Keycloak либо локально.
         keycloak?.tokenExchange(userId) ?: sessions.issue(userId).toResponse(userId)
     }
 
+    /** Смена PIN-кода: требует текущий PIN, сбрасывает счётчики неудачных попыток и блокировок. */
     suspend fun changePin(userId: String, request: PinChangeRequest) = withContext(Dispatchers.IO) {
         validatePin(request.newPin)
         val deviceId = parseUuid(request.deviceId)
@@ -420,6 +465,7 @@ internal class UserService(
         }
     }
 
+    /** Удаляет PIN устройства пользователя. */
     suspend fun deletePin(userId: String, deviceId: String) = withContext(Dispatchers.IO) {
         val devId = parseUuid(deviceId)
         transaction {
@@ -430,6 +476,7 @@ internal class UserService(
         }
     }
 
+    /** Список устройств пользователя с настроенным PIN. */
     suspend fun getPinDevices(userId: String): List<DevicePinDto> = withContext(Dispatchers.IO) {
         transaction {
             DevicePinsTable.selectAll().where { DevicePinsTable.userId eq uuidFrom(userId) }.map { row ->

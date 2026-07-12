@@ -15,7 +15,9 @@ import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.jetbrains.exposed.sql.update
 
+/** Сервис отзывов: просмотр, создание (только после покупки) и удаление с пересчётом рейтинга. */
 internal class ReviewService {
+    /** Постраничный список отзывов активного товара, новые — первыми. */
     suspend fun getReviews(productId: String, page: Int, size: Int): PageResponse<ReviewDto> = withContext(Dispatchers.IO) {
         transaction {
             activeProduct(productId)
@@ -45,6 +47,11 @@ internal class ReviewService {
         }
     }
 
+    /**
+     * Создание отзыва. Требования: рейтинг 1–5, текст до 2000 символов,
+     * один отзыв на товар от пользователя и завершённый (COMPLETED) заказ с этим товаром.
+     * После создания пересчитывается средний рейтинг товара.
+     */
     suspend fun createReview(userId: String, productId: String, request: CreateReviewRequest): ReviewDto = withContext(Dispatchers.IO) {
         if (request.rating !in 1..5 || request.text.length > 2000) {
             throw ApiException(HttpStatusCode.BadRequest, "VALIDATION_ERROR", "Invalid review")
@@ -87,6 +94,7 @@ internal class ReviewService {
         }
     }
 
+    /** Удаление отзыва автором или администратором с пересчётом рейтинга товара. */
     suspend fun deleteReview(user: UserRecord, reviewId: String) = withContext(Dispatchers.IO) {
         transaction {
             val row = ReviewsTable.selectAll().where { ReviewsTable.id eq uuidFrom(reviewId) }.singleOrNull()
@@ -111,6 +119,7 @@ internal class ReviewService {
         }
     }
 
+    /** Пересчитывает рейтинг товара как среднее по всем его отзывам (null, если отзывов нет). */
     private fun recalculateRating(productId: String) {
         val productRow = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull() ?: return
         val avgRating = ReviewsTable.select(ReviewsTable.rating.avg())

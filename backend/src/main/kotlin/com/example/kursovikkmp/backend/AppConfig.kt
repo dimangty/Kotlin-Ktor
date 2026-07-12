@@ -1,5 +1,15 @@
 package com.example.kursovikkmp.backend
 
+/**
+ * Конфигурация приложения, собираемая из переменных окружения и системных свойств.
+ *
+ * @property isTest         режим тестов (system property shopkmp.test)
+ * @property authBackend    "keycloak" или "local" (AUTH_BACKEND)
+ * @property adminEmails    email'ы, которым при первой регистрации даётся роль admin (ADMIN_EMAILS)
+ * @property webhookSecret  секрет HMAC-подписи платёжных вебхуков (PAYMENT_WEBHOOK_SECRET)
+ * @property appEnv         имя окружения: local / test / prod и т.п. (APP_ENV)
+ * @property rateLimitEnabled включение ограничителя частоты запросов (RATE_LIMIT_ENABLED)
+ */
 internal data class AppConfig(
     val isTest: Boolean = false,
     val authBackend: String = "keycloak",
@@ -9,6 +19,7 @@ internal data class AppConfig(
     val rateLimitEnabled: Boolean = true,
 ) {
     companion object {
+        /** Читает конфигурацию: системные свойства имеют приоритет над переменными окружения. */
         fun fromEnvironment(): AppConfig {
             val isTest = System.getProperty("shopkmp.test") == "true"
             val authBackend = System.getProperty("shopkmp.auth.backend")

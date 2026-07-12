@@ -24,9 +24,23 @@ import org.jetbrains.exposed.sql.update
 
 private val orderJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
+/**
+ * Сервис заказов: оформление заказа из корзины, просмотр, отмена,
+ * переходы статусов и фоновая отмена просроченных заказов.
+ */
 internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
+    /**
+     * Оформляет заказ из корзины пользователя в одной транзакции:
+     * проверяет адрес, наличие и активность товаров, списывает остатки,
+     * создаёт заказ с позициями и платёж в статусе PENDING, очищает корзину.
+     * При наличии заголовка Idempotency-Key повторный запрос с тем же ключом
+     * возвращает сохранённый ответ, а не создаёт новый заказ.
+     * Товары блокируются в отсортированном порядке — так исключаются взаимные
+     * блокировки (deadlock) при параллельном оформлении заказов.
+     */
     suspend fun createOrder(userId: String, request: CreateOrderRequest, idempotencyKey: String? = null): OrderDto = withContext(Dispatchers.IO) {
         transaction {
+            // Если такой ключ уже обработан — возвращаем закэшированный ответ.
             if (!idempotencyKey.isNullOrBlank()) {
                 val cached = IdempotencyKeysTable.selectAll().where {
                     (IdempotencyKeysTable.key eq idempotencyKey) and
@@ -38,6 +52,8 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
                 }
             }
 
+            // SAVEPOINT нужен, чтобы при гонке двух запросов с одним Idempotency-Key
+            // откатить только вставки этого блока и вернуть ответ победившего запроса.
             exec("SAVEPOINT create_order")
             try {
                 val cartItems = CartItemsTable.selectAll().where { CartItemsTable.userId eq uuidFrom(userId) }.forUpdate().toList()
@@ -62,6 +78,7 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
                     productsById[pid] = productRow
                 }
 
+                // Цена фиксируется на момент заказа (снимок): скидочная, если она задана.
                 val orderItems = mutableListOf<OrderItemDto>()
                 val outOfStockItems = mutableListOf<String>()
                 cartItems.forEach { row ->
@@ -99,10 +116,13 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
                 val orderId = uuid()
                 val paymentId = uuid()
                 val total = orderItems.fold(BigDecimal.ZERO) { sum, item -> sum + item.priceSnapshot * item.quantity.toBigDecimal() }
+                // Человекочитаемый номер заказа берётся из последовательности БД.
                 val orderNumber = exec("SELECT NEXTVAL('order_number_seq')") { rs ->
                     rs.next()
                     rs.getInt(1)
                 } ?: throw ApiException(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Failed to generate order number")
+                // Адрес доставки сохраняется текстовым снимком: последующее изменение
+                // или удаление адреса не должно менять историю заказов.
                 val addressSnapshot = buildString {
                     append(address[AddressesTable.city])
                     append(", ")
@@ -162,6 +182,8 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
                 exec("RELEASE SAVEPOINT create_order")
                 orderDto
             } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                // 23505 — нарушение уникальности ключа идемпотентности: параллельный запрос
+                // успел создать заказ первым; откатываемся к SAVEPOINT и отдаём его ответ.
                 val sqlState = (e.cause as? SQLException)?.sqlState
                 if (sqlState == "23505") {
                     if (idempotencyKey.isNullOrBlank()) throw e
@@ -181,6 +203,7 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         }
     }
 
+    /** Постраничный список заказов пользователя, опционально с фильтром по статусу. */
     suspend fun listOrders(userId: String, page: Int, size: Int, status: String?): PageResponse<OrderDto> = withContext(Dispatchers.IO) {
         transaction {
             val safePage = page.coerceAtLeast(0)
@@ -199,6 +222,7 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         }
     }
 
+    /** Возвращает заказ; чужой заказ недоступен (403 ORDER_FORBIDDEN). */
     suspend fun getOrder(userId: String, orderId: String): OrderDto = withContext(Dispatchers.IO) {
         transaction {
             val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.singleOrNull()
@@ -210,6 +234,11 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         }
     }
 
+    /**
+     * Отмена заказа пользователем. Разрешена только в статусах CREATED и PAID.
+     * Остатки товаров возвращаются на склад; связанный платёж отменяется
+     * или возвращается через шлюз уже после фиксации транзакции БД.
+     */
     suspend fun cancelOrder(userId: String, orderId: String): OrderDto = withContext(Dispatchers.IO) {
         val paymentInfo = transaction {
             val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.forUpdate().singleOrNull()
@@ -246,6 +275,10 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         paymentInfo.first
     }
 
+    /**
+     * Административный перевод заказа по цепочке статусов
+     * PAID → ASSEMBLING → DELIVERING → COMPLETED; любые другие переходы запрещены.
+     */
     suspend fun transitionOrderStatus(orderId: String, newStatus: OrderStatus): OrderDto = withContext(Dispatchers.IO) {
         transaction {
             val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.forUpdate().singleOrNull()
@@ -267,6 +300,13 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         }
     }
 
+    /**
+     * Фоновая отмена просроченных заказов. Заказы с неоплаченным платежом (PENDING)
+     * отменяются после [pendingOlderThanMinutes] минут, с авторизованным (AUTHORIZED) —
+     * после [authorizedOlderThanMinutes]. Возвращает число отменённых заказов.
+     * Обращения к платёжному шлюзу откладываются и выполняются после коммита транзакции,
+     * чтобы не держать блокировки строк во время сетевых вызовов.
+     */
     suspend fun cancelExpiredOrders(pendingOlderThanMinutes: Int, authorizedOlderThanMinutes: Int): Int = withContext(Dispatchers.IO) {
         var cancelled = 0
         val gatewayCalls = mutableListOf<suspend () -> Unit>()
@@ -322,6 +362,12 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         cancelled
     }
 
+    /**
+     * Завершает платёж отменяемого заказа в зависимости от его состояния:
+     * AUTHORIZED — снятие авторизации (void), CAPTURED — возврат средств (refund),
+     * PENDING — простая отмена. При неудачном ответе шлюза платёж помечается
+     * REFUND_PENDING для последующей ручной обработки.
+     */
     private suspend fun finalizePaymentOnCancel(paymentId: java.util.UUID, paymentStatus: PaymentStatus, amount: java.math.BigDecimal) {
         when (paymentStatus) {
             PaymentStatus.AUTHORIZED -> {
@@ -353,6 +399,7 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         }
     }
 
+    /** Возвращает остатки товаров заказа на склад. Вызывается внутри открытой транзакции. */
     fun returnOrderStock(orderId: String) {
         OrderItemsTable.selectAll().where { OrderItemsTable.orderId eq uuidFrom(orderId) }.forEach { itemRow ->
             val productRow = ProductsTable.selectAll().where { ProductsTable.id eq itemRow[OrderItemsTable.productId] }.forUpdate().single()
@@ -363,6 +410,7 @@ internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
         }
     }
 
+    /** Удаляет ключи идемпотентности старше заданного возраста; возвращает число удалённых. */
     suspend fun cleanupExpiredIdempotencyKeys(olderThanSeconds: Long): Int = withContext(Dispatchers.IO) {
         transaction {
             val cutoff = Instant.now().minusSeconds(olderThanSeconds)

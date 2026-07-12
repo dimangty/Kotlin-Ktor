@@ -9,8 +9,14 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO
 
+/**
+ * Генератор мок-изображений товаров: PNG 640x480 с градиентом и названием,
+ * цвет детерминированно выводится из имени файла. Результат кэшируется в памяти;
+ * при сбое java.awt возвращается минимальный однопиксельный PNG.
+ */
 internal object MockImages {
     private val logger = LoggerFactory.getLogger(MockImages::class.java)
+    // Минимальный валидный PNG 1x1 — запасной вариант при сбое генерации.
     private val fallbackPng = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
         0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,

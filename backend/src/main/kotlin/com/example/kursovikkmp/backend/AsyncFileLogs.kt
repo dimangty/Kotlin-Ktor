@@ -7,6 +7,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 
+/**
+ * Асинхронный audit-лог административных действий (JSON Lines).
+ * Записи попадают в очередь и пишутся фоновым потоком пачками, не блокируя запрос.
+ * Если путь (ADMIN_AUDIT_LOG_PATH) не задан, лог выключен;
+ * при переполнении очереди записи отбрасываются с предупреждением.
+ */
 internal class AdminAuditLog(path: String?) {
     private val logger = LoggerFactory.getLogger(AdminAuditLog::class.java)
     private val path: Path? = path?.let(Path::of)
@@ -33,11 +39,13 @@ internal class AdminAuditLog(path: String?) {
         }
     }
 
+    /** Останавливает фоновый поток, дописав накопившиеся записи. */
     fun close() {
         running = false
         try { writerThread?.join(5000) } catch (_: InterruptedException) { }
     }
 
+    /** Ставит в очередь запись о действии администратора (кто, что, над чем, traceId). */
     fun write(action: String, userId: String, resourceType: String, resourceId: String, details: String? = null, traceId: String) {
         if (path == null || writerThread == null) return
         val timestamp = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
@@ -76,6 +84,11 @@ internal class AdminAuditLog(path: String?) {
     }
 }
 
+/**
+ * Асинхронный access-лог HTTP-запросов (JSON Lines): метод, URI, статус,
+ * длительность, User-Agent и traceId. Устроен аналогично [AdminAuditLog]:
+ * очередь + фоновый поток; выключен, если ACCESS_LOG_PATH не задан.
+ */
 internal class AccessLog(path: String?) {
     private val logger = LoggerFactory.getLogger(AccessLog::class.java)
     private val path: Path? = path?.let(Path::of)

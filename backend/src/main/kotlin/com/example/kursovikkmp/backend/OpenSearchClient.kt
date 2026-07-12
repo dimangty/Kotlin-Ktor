@@ -11,6 +11,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+/**
+ * Лёгкий HTTP-клиент OpenSearch для индекса "products".
+ * Все методы «мягкие»: сетевые ошибки логируются и возвращают false/null,
+ * не прерывая запрос — поиск переключится на PostgreSQL.
+ */
 internal class OpenSearchClient(
     private val baseUrl: String = System.getenv("OPENSEARCH_URL") ?: "http://localhost:9200",
 ) {
@@ -21,6 +26,7 @@ internal class OpenSearchClient(
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Создаёт индекс products с маппингом полей (если ещё не создан). */
     suspend fun ensureIndex(): Boolean = withContext(Dispatchers.IO) {
         try {
             val response = httpClient.send(
@@ -37,6 +43,7 @@ internal class OpenSearchClient(
         }
     }
 
+    /** Индексирует (создаёт или заменяет) документ товара. */
     suspend fun indexDocument(productId: String, json: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val response = httpClient.send(
@@ -53,6 +60,7 @@ internal class OpenSearchClient(
         }
     }
 
+    /** Удаляет документ товара из индекса (404 считается успехом — документа уже нет). */
     suspend fun deleteDocument(productId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val response = httpClient.send(
@@ -68,6 +76,7 @@ internal class OpenSearchClient(
         }
     }
 
+    /** Массовая индексация документов через Bulk API (формат NDJSON). */
     suspend fun bulkIndex(documents: List<Pair<String, String>>): Boolean = withContext(Dispatchers.IO) {
         if (documents.isEmpty()) return@withContext true
         try {
@@ -91,6 +100,10 @@ internal class OpenSearchClient(
         }
     }
 
+    /**
+     * Полнотекстовый multi_match-поиск по имени (вес x3) и описанию.
+     * Возвращает id товаров в порядке релевантности; null — при ошибке или пустом результате.
+     */
     suspend fun search(query: String, from: Int, size: Int): List<String>? = withContext(Dispatchers.IO) {
         try {
             val request = SearchRequest(
@@ -122,6 +135,7 @@ internal class OpenSearchClient(
         }
     }
 
+    /** Проверяет, пуст ли индекс (для решения о первичной массовой индексации). */
     suspend fun isIndexEmpty(): Boolean? = withContext(Dispatchers.IO) {
         try {
             val response = httpClient.send(

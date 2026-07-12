@@ -11,7 +11,9 @@ import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.jetbrains.exposed.sql.update
 
+/** Сервис адресов доставки пользователя (CRUD). */
 internal class AddressService {
+    /** Все адреса пользователя. */
     suspend fun getAddresses(userId: String): List<AddressDto> = withContext(Dispatchers.IO) {
         transaction {
             AddressesTable.selectAll().where { AddressesTable.userId eq uuidFrom(userId) }
@@ -19,6 +21,7 @@ internal class AddressService {
         }
     }
 
+    /** Создаёт адрес; первый адрес пользователя автоматически становится адресом по умолчанию. */
     suspend fun createAddress(userId: String, request: UpsertAddressRequest): AddressDto = withContext(Dispatchers.IO) {
         validateAddress(request)
         transaction {
@@ -42,6 +45,7 @@ internal class AddressService {
         }
     }
 
+    /** Обновляет адрес; чужой адрес не раскрывается (тот же 404, что и несуществующий). */
     suspend fun updateAddress(userId: String, addressId: String, request: UpsertAddressRequest): AddressDto = withContext(Dispatchers.IO) {
         validateAddress(request)
         transaction {
@@ -61,6 +65,10 @@ internal class AddressService {
         }
     }
 
+    /**
+     * Удаляет адрес. Запрещено, если адрес используется активным заказом;
+     * если адрес был адресом по умолчанию — ссылка в профиле сбрасывается.
+     */
     suspend fun deleteAddress(userId: String, addressId: String) = withContext(Dispatchers.IO) {
         transaction {
             val row = AddressesTable.selectAll().where { AddressesTable.id eq uuidFrom(addressId) }.singleOrNull()

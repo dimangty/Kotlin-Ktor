@@ -18,11 +18,18 @@ import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.jetbrains.exposed.sql.update
 
+/**
+ * Сервис каталога: категории, товары, управление остатками (admin)
+ * и синхронизация товаров с поисковым индексом OpenSearch.
+ */
 internal class CatalogService {
+    // Кэш дерева категорий (категория → все её потомки) с TTL,
+    // чтобы не пересчитывать иерархию при каждом запросе списка товаров.
     @Volatile private var categoryTreeCache: Pair<Instant, Map<String, Set<String>>>? = null
     private val categoryTreeTtlSeconds = AppConstants.CATEGORY_TREE_TTL_SECONDS
     private val categoryTreeLock = Any()
 
+    /** Категории верхнего уровня (parentId=null) или дочерние категории заданной. */
     suspend fun getCategories(parentId: String?): List<CategoryDto> = withContext(Dispatchers.IO) {
         transaction {
             CategoriesTable.selectAll().where {
@@ -39,6 +46,7 @@ internal class CatalogService {
         }
     }
 
+    /** Карточка товара. Неактивные товары для клиентов не существуют (404). */
     suspend fun getProduct(id: String): ProductDto = withContext(Dispatchers.IO) {
         transaction {
             val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(id) }.singleOrNull()
@@ -50,6 +58,10 @@ internal class CatalogService {
         }
     }
 
+    /**
+     * Постраничный список активных товаров. Фильтр по категории включает все её
+     * подкатегории; сортировка: price_asc, price_desc, rating, new (по умолчанию — по имени).
+     */
     suspend fun listProducts(categoryId: String?, page: Int, size: Int, sort: String?): PageResponse<ProductSummaryDto> = withContext(Dispatchers.IO) {
         transaction {
             val categoryFilter = categoryId?.let(::categoryWithDescendants)
@@ -75,6 +87,7 @@ internal class CatalogService {
         }
     }
 
+    /** Изменяет остаток товара на delta (admin). Отрицательный итоговый остаток запрещён. */
     suspend fun patchStock(productId: String, delta: Int): ProductDto = withContext(Dispatchers.IO) {
         transaction {
             val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.forUpdate().singleOrNull()
@@ -90,6 +103,11 @@ internal class CatalogService {
         }
     }
 
+    /**
+     * Возвращает id категории вместе с id всех её потомков.
+     * Результат берётся из кэша; при истечении TTL дерево пересчитывается
+     * под блокировкой (double-checked locking), чтобы пересчёт шёл один раз.
+     */
     fun categoryWithDescendants(categoryId: String): Set<String> {
         val now = Instant.now()
         categoryTreeCache?.let { (exp, map) ->
@@ -106,6 +124,7 @@ internal class CatalogService {
         }
     }
 
+    /** Итеративно собирает множество потомков категории по списку всех категорий. */
     private fun computeDescendantSet(rootId: String, all: List<CategoryDto>): Set<String> {
         val result = linkedSetOf(rootId)
         var changed = true
@@ -126,6 +145,7 @@ internal class CatalogService {
         explicitNulls = false
     }
 
+    /** Создаёт товар с изображениями (admin) и индексирует его в OpenSearch. */
     suspend fun createProduct(request: CreateProductRequest): ProductDto = withContext(Dispatchers.IO) {
         val dto = transaction {
             CategoriesTable.selectAll().where { CategoriesTable.id eq uuidFrom(request.categoryId) }.singleOrNull()
@@ -157,6 +177,10 @@ internal class CatalogService {
         dto
     }
 
+    /**
+     * Частичное обновление товара (admin): меняются только переданные поля;
+     * список изображений при передаче заменяется целиком. Индекс OpenSearch обновляется.
+     */
     suspend fun updateProduct(productId: String, request: UpdateProductRequest): ProductDto = withContext(Dispatchers.IO) {
         val dto = transaction {
             val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.forUpdate().singleOrNull()
@@ -190,6 +214,7 @@ internal class CatalogService {
         dto
     }
 
+    /** Удаляет товар (admin) из БД и из поискового индекса. */
     suspend fun deleteProduct(productId: String) = withContext(Dispatchers.IO) {
         transaction {
             val row = ProductsTable.selectAll().where { ProductsTable.id eq uuidFrom(productId) }.singleOrNull()
@@ -199,6 +224,7 @@ internal class CatalogService {
         openSearch.deleteDocument(productId)
     }
 
+    /** Обновляет документ товара в индексе OpenSearch. */
     private suspend fun syncToOpenSearch(dto: ProductDto) {
         val doc = OpenSearchProductDoc(
             name = dto.name,
@@ -209,6 +235,7 @@ internal class CatalogService {
         openSearch.indexDocument(dto.id, indexJson.encodeToString(doc))
     }
 
+    /** Массовая индексация всех активных товаров (первичное заполнение пустого индекса). */
     internal suspend fun bulkIndexToOpenSearch() {
         val products = withContext(Dispatchers.IO) {
             transaction {
@@ -232,6 +259,7 @@ internal class CatalogService {
     }
 }
 
+/** Документ товара в индексе OpenSearch (только поля, участвующие в поиске). */
 @Serializable
 private data class OpenSearchProductDoc(
     val name: String,

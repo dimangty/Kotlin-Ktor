@@ -16,11 +16,22 @@ import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.jetbrains.exposed.sql.VarCharColumnType
 
+/**
+ * Сервис поиска товаров. Основной движок — OpenSearch; при его недоступности
+ * или пустом результате поиск постепенно деградирует: полнотекстовый поиск
+ * PostgreSQL (tsvector), затем простой LIKE по имени и описанию.
+ */
 internal class SearchService(
     private val catalogService: CatalogService,
     private val openSearch: OpenSearchClient = OpenSearchClient(),
 ) {
     private val logger = LoggerFactory.getLogger(SearchService::class.java)
+
+    /**
+     * Поиск товаров по строке запроса с фильтрами по категории (включая подкатегории)
+     * и диапазону цены. Результаты сохраняют порядок релевантности поискового движка,
+     * фильтры и пагинация применяются поверх в БД.
+     */
     suspend fun searchProducts(
         q: String,
         categoryId: String?,
@@ -31,6 +42,8 @@ internal class SearchService(
     ): PageResponse<ProductSummaryDto> = withContext(Dispatchers.IO) {
         val normalized = q.trim().lowercase()
 
+        // Шаг 1: запрос в OpenSearch. null означает «движок недоступен или пусто» —
+        // тогда ниже сработает fallback на PostgreSQL.
         val osIds: List<java.util.UUID>? = if (normalized.isNotBlank()) {
             val raw = openSearch.search(normalized, 0, 200)
                 ?.mapNotNull { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
@@ -45,6 +58,7 @@ internal class SearchService(
             val safePage = page.coerceAtLeast(0)
             val safeSize = size.coerceIn(1, 100)
 
+            // Ветка OpenSearch: фильтруем найденные id в БД и сохраняем порядок релевантности.
             if (osIds != null && osIds.isNotEmpty()) {
                 val osUuidSet = osIds.toSet()
                 var base = ProductsTable.selectAll().where {
@@ -84,6 +98,8 @@ internal class SearchService(
                 val categoryUuids = categoryFilter.map { uuidFrom(it) }
                 base = base.andWhere { ProductsTable.categoryId inList categoryUuids }
             }
+            // Шаг 2: полнотекстовый поиск PostgreSQL (search_vector, русская морфология)
+            // с ранжированием по ts_rank; шаг 3 — LIKE, если и FTS недоступен (например, H2).
             var tsRankIds: List<java.util.UUID>? = null
             if (normalized.isNotBlank()) {
                 val escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -144,6 +160,10 @@ internal class SearchService(
         }
     }
 
+    /**
+     * Популярные товары: сортировка по количеству продаж за последние 30 дней
+     * (по оплаченным и завершённым заказам), при равенстве — по счётчику sold_last_30_days.
+     */
     suspend fun popularProducts(limit: Int): List<ProductSummaryDto> = withContext(Dispatchers.IO) {
         transaction {
             val limitSafe = limit.coerceIn(1, 50)

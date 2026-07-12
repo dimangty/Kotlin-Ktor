@@ -16,6 +16,11 @@ import org.jetbrains.exposed.sql.transactions.transaction
 internal object DatabaseFactory {
     private val logger = LoggerFactory.getLogger(DatabaseFactory::class.java)
 
+    /**
+     * Подключает базу данных по переменным окружения (DATABASE_URL или POSTGRES_*).
+     * Если БД не настроена, в режимах local/test поднимается H2 in-memory
+     * с прямым созданием схемы и тестовыми данными; в остальных режимах — ошибка запуска.
+     */
     fun init(config: AppConfig = AppConfig.fromEnvironment()): Database {
         val jdbcUrl = System.getenv("DATABASE_URL")
             ?: System.getenv("JDBC_DATABASE_URL")

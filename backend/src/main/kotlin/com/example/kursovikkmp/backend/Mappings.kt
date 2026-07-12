@@ -5,6 +5,9 @@ import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.andWhere
 import org.jetbrains.exposed.sql.selectAll
 
+// Преобразование строк Exposed (ResultRow) в доменные записи и DTO.
+// Функции, делающие дополнительные запросы, должны вызываться внутри transaction { }.
+
 internal fun org.jetbrains.exposed.sql.ResultRow.toCategoryDto(): CategoryDto = CategoryDto(
     id = this[CategoriesTable.id].toString(),
     name = this[CategoriesTable.name],
@@ -25,6 +28,10 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toUserRecord(): UserRecord = Us
     isAdmin = this[UsersTable.isAdmin],
 )
 
+/**
+ * Пакетное преобразование строк товаров: изображения и количество отзывов
+ * загружаются двумя групповыми запросами, а не по одному на товар (без проблемы N+1).
+ */
 internal fun Iterable<org.jetbrains.exposed.sql.ResultRow>.toProductRecords(): List<ProductRecord> {
     val rows = toList()
     if (rows.isEmpty()) return emptyList()
@@ -58,6 +65,7 @@ internal fun Iterable<org.jetbrains.exposed.sql.ResultRow>.toProductRecords(): L
     }
 }
 
+/** Преобразование одной строки товара (изображения и отзывы — отдельными запросами). */
 internal fun org.jetbrains.exposed.sql.ResultRow.toProductRecord(): ProductRecord {
     val productId = this[ProductsTable.id]
     return ProductRecord(
@@ -135,6 +143,7 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toOrderDto(): OrderDto {
     )
 }
 
+/** Пакетное преобразование заказов: позиции и способы оплаты загружаются групповыми запросами. */
 internal fun List<org.jetbrains.exposed.sql.ResultRow>.toOrderDtos(): List<OrderDto> {
     if (isEmpty()) return emptyList()
     val orderIds = map { it[OrdersTable.id] }
@@ -187,13 +196,16 @@ internal fun org.jetbrains.exposed.sql.ResultRow.toPaymentDto(): PaymentDto = Pa
     transactionId = this[PaymentsTable.transactionId],
 )
 
+/** Разбор UUID для доверенных значений (из БД); при ошибке бросает IllegalArgumentException. */
 internal fun uuidFrom(id: String): java.util.UUID = java.util.UUID.fromString(id)
 
+/** Разбор UUID из пользовательского ввода; при ошибке — 400 INVALID_UUID. */
 internal fun parseUuid(id: String): java.util.UUID =
     runCatching { java.util.UUID.fromString(id) }.getOrElse {
         throw ApiException(io.ktor.http.HttpStatusCode.BadRequest, "INVALID_UUID", "Invalid UUID: $id")
     }
 
+/** Публичный URL изображения товара по имени файла. */
 internal fun productImageUrl(fileName: String): String {
     return "/images/products/$fileName"
 }

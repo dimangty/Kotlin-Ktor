@@ -33,9 +33,16 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+/**
+ * Локальный сервис выпуска и проверки токенов (режим без Keycloak — тесты и разработка).
+ * Выпускает access-токены HS256, подписанные секретом LOCAL_JWT_SECRET,
+ * и одноразовые refresh-токены, хранящиеся в памяти процесса.
+ */
 internal class TokenService {
     private val logger = LoggerFactory.getLogger(TokenService::class.java)
+    // Отозванные jti (после logout) с моментом, когда запись можно удалить.
     private val revokedJtis = java.util.concurrent.ConcurrentHashMap<String, Instant>()
+    // Активные jti каждого пользователя — чтобы при logout отозвать все его access-токены.
     private val userJtis = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap.KeySetView<String, Boolean>>()
     private val refreshTokens = java.util.concurrent.ConcurrentHashMap<String, TokenRecord>()
     private val accessTtlSeconds = AppConstants.ACCESS_TOKEN_TTL_SECONDS
@@ -45,6 +52,7 @@ internal class TokenService {
     private val jwtJson = Json { ignoreUnknownKeys = true }
 
     init {
+        // Без явного секрета токены не переживут перезапуск; вне local/test это ошибка конфигурации.
         if (System.getenv("LOCAL_JWT_SECRET")?.isNotBlank() != true) {
             val appEnv = (System.getenv("APP_ENV") ?: "").trim().lowercase()
             val isTest = System.getProperty("shopkmp.test") == "true"
@@ -56,6 +64,7 @@ internal class TokenService {
             }
             logger.warn("LOCAL_JWT_SECRET is not set; using random secret. Tokens survive restart only if LOCAL_JWT_SECRET is set. Set LOCAL_JWT_SECRET for stable local sessions.")
         }
+        // Фоновый таймер удаляет протухшие отозванные jti и refresh-токены из памяти.
         val cleanupInterval = accessTtlSeconds * 1000
         val timer = java.util.Timer("TokenService-cleanup", true)
         timer.scheduleAtFixedRate(
@@ -75,6 +84,7 @@ internal class TokenService {
         )
     }
 
+    /** Выпускает пару access/refresh токенов для пользователя. Access — JWT HS256 с jti. */
     fun issue(userId: String): IssuedToken {
         val now = Instant.now()
         val jti = uuid()
@@ -96,6 +106,11 @@ internal class TokenService {
         return IssuedToken(access, refresh, accessTtlSeconds.toInt())
     }
 
+    /**
+     * Проверяет access-токен (подпись, срок действия, отзыв по jti)
+     * и возвращает id пользователя из claim "sub".
+     * Подпись сверяется через MessageDigest.isEqual — сравнение за постоянное время.
+     */
     suspend fun userId(accessToken: String): String {
         val parts = accessToken.split(".")
         if (parts.size != 3) {
@@ -124,6 +139,10 @@ internal class TokenService {
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_TOKEN", "Token subject is missing")
     }
 
+    /**
+     * Обменивает refresh-токен на id пользователя. Токен одноразовый:
+     * удаляется из хранилища сразу при использовании (защита от повторного применения).
+     */
     suspend fun refresh(refreshToken: String): String {
         val record = refreshTokens.remove(refreshToken)
             ?: throw ApiException(HttpStatusCode.Unauthorized, "INVALID_REFRESH_TOKEN", "Invalid refresh token")
@@ -133,6 +152,10 @@ internal class TokenService {
         return record.userId
     }
 
+    /**
+     * Завершает сессию: удаляет refresh-токен (или все токены пользователя)
+     * и отзывает все выданные access-токены по их jti до истечения их TTL.
+     */
     suspend fun logout(userId: String, refreshToken: String?) {
         if (refreshToken != null) {
             refreshTokens.remove(refreshToken)
@@ -156,6 +179,12 @@ internal class TokenService {
         Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
 
+/**
+ * Интеграция с Keycloak: вход/выход, обновление токенов, token exchange для PIN-входа,
+ * административные операции (создание/удаление пользователей, смена пароля) через Admin API.
+ * Создаётся из переменных окружения (см. [fromEnvironment]); при отсутствии
+ * KEYCLOAK_URL приложение работает в локальном режиме без Keycloak.
+ */
 internal class KeycloakAuthBackend private constructor(
     private val baseUrl: String,
     private val realm: String,
@@ -166,6 +195,7 @@ internal class KeycloakAuthBackend private constructor(
 ) {
     private val logger = LoggerFactory.getLogger(KeycloakAuthBackend::class.java)
     internal val issuer = "$baseUrl/realms/$realm"
+    // Провайдер публичных ключей realm'а (JWKS) с кэшированием и ограничением частоты запросов.
     private var jwkProvider: JwkProvider = JwkProviderBuilder(
         java.net.URI.create("$issuer/protocol/openid-connect/certs").toURL()
     )
@@ -182,6 +212,7 @@ internal class KeycloakAuthBackend private constructor(
         override fun getPrivateKeyId(): String? = null
     }
 
+    // Конструктор для тестов: позволяет подменить источник RSA-ключей вместо реального JWKS.
     internal constructor(
         baseUrl: String,
         realm: String,
@@ -196,6 +227,10 @@ internal class KeycloakAuthBackend private constructor(
     private val httpClient = java.net.http.HttpClient.newHttpClient()
     private val kcJson = Json { ignoreUnknownKeys = true }
 
+    /**
+     * Вход по email/паролю через grant password. Если Keycloak вернул INVALID_CREDENTIALS,
+     * дополнительно проверяется, не заблокирован ли аккаунт (тогда возвращается 423 ACCOUNT_LOCKED).
+     */
     suspend fun login(request: LoginRequest, fallbackUserId: String): TokenResponse {
         return try {
             val payload = tokenRequest(
@@ -219,6 +254,7 @@ internal class KeycloakAuthBackend private constructor(
         }
     }
 
+    /** Обновляет пару токенов по refresh-токену (grant refresh_token). */
     suspend fun refresh(refreshToken: String): TokenResponse {
         val payload = tokenRequest(
             mapOf(
@@ -232,6 +268,7 @@ internal class KeycloakAuthBackend private constructor(
         return payload.toResponse(userId)
     }
 
+    /** Инвалидирует сессию в Keycloak по refresh-токену. */
     suspend fun logout(refreshToken: String) {
         postForm(
             "$issuer/protocol/openid-connect/logout",
@@ -243,6 +280,11 @@ internal class KeycloakAuthBackend private constructor(
         )
     }
 
+    /**
+     * Token exchange (RFC 8693): выпускает токены от имени пользователя без его пароля —
+     * используется при входе по PIN-коду. Для администраторов запрещён,
+     * чтобы PIN-вход не давал привилегированный доступ.
+     */
     suspend fun tokenExchange(userId: String): TokenResponse {
         try {
             val adminToken = adminAccessToken()
@@ -286,19 +328,18 @@ internal class KeycloakAuthBackend private constructor(
         response.body()
     }
 
+    /** Возвращает id пользователя из проверенного access-токена. */
     suspend fun userId(accessToken: String): String {
         return principal(accessToken).userId
     }
 
     /**
-     * Decodes a Keycloak-issued JWT access token, cryptographically verifies its
-     * signature using the realm's JWKS endpoint (via [JwkProvider]), and extracts
-     * the authenticated principal.  Any token whose signature does not match the
-     * keys published by the issuer is rejected with a 401 INVALID_TOKEN response.
+     * Декодирует JWT, выданный Keycloak, криптографически проверяет его подпись
+     * по ключам JWKS realm'а (через [JwkProvider]) и извлекает данные пользователя.
+     * Токен с подписью, не совпадающей с ключами издателя, отклоняется с 401 INVALID_TOKEN.
      *
-     * **Important:** Calling code MUST NOT skip this verification step by routing
-     * around `authenticate("keycloak-jwt")` — the `principal()` method itself now
-     * enforces the signature check.
+     * **Важно:** вызывающий код не должен обходить эту проверку, минуя
+     * `authenticate("keycloak-jwt")` — метод `principal()` сам выполняет проверку подписи.
      */
     suspend fun principal(accessToken: String): AuthenticatedPrincipal {
         val parts = accessToken.split(".")
@@ -335,6 +376,7 @@ internal class KeycloakAuthBackend private constructor(
         return AuthenticatedPrincipal(userId, email, fullName, roles)
     }
 
+    /** Меняет пароль пользователя через Keycloak Admin API (reset-password). */
     suspend fun changePassword(userId: String, newPassword: String) {
         val token = adminAccessToken()
         val body = buildJsonObject {
@@ -355,6 +397,7 @@ internal class KeycloakAuthBackend private constructor(
         }
     }
 
+    /** Завершает все сессии пользователя в Keycloak (например, после смены пароля). Ошибки не критичны. */
     suspend fun logoutAllSessions(userId: String) {
         val token = adminAccessToken()
         runCatching {
@@ -370,6 +413,7 @@ internal class KeycloakAuthBackend private constructor(
         }
     }
 
+    /** Собирает роли пользователя из claim'ов realm_access и resource_access токена. */
     private fun extractRoles(payload: JsonObject): Set<String> {
         val roles = mutableSetOf<String>()
         payload["realm_access"]?.jsonObject?.get("roles")?.jsonArray?.forEach { role ->
@@ -383,6 +427,11 @@ internal class KeycloakAuthBackend private constructor(
         return roles
     }
 
+    /**
+     * Создаёт пользователя в Keycloak при регистрации. Возвращает фактический id,
+     * присвоенный Keycloak (берётся из заголовка Location, при его отсутствии —
+     * через поиск по username), который может отличаться от запрошенного.
+     */
     internal suspend fun createKeycloakUser(request: RegisterRequest, userId: String): String {
         val token = adminAccessToken()
         val fullName = request.fullName.trim()
@@ -442,6 +491,7 @@ internal class KeycloakAuthBackend private constructor(
         return realUserId
     }
 
+    /** Проверяет флаг enabled у пользователя Keycloak; null — если определить не удалось. */
     private suspend fun userEnabled(username: String): Boolean? {
         return runCatching {
             val token = adminAccessToken()
@@ -464,6 +514,7 @@ internal class KeycloakAuthBackend private constructor(
         }.getOrNull()
     }
 
+    /** Удаляет пользователя из Keycloak (компенсация при неудачной регистрации). */
     internal suspend fun deleteKeycloakUser(userId: String) {
         val token = adminAccessToken()
         runCatching {
@@ -479,6 +530,7 @@ internal class KeycloakAuthBackend private constructor(
         }
     }
 
+    /** Получает сервисный токен для Admin API по grant client_credentials. */
     private suspend fun adminAccessToken(): String {
         val secret = clientSecret ?: throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_NOT_CONFIGURED", "KEYCLOAK_CLIENT_SECRET is required")
         val response = postForm(
@@ -509,6 +561,7 @@ internal class KeycloakAuthBackend private constructor(
         )
     }
 
+    /** Преобразует ошибки token-эндпоинта Keycloak в доменные коды ошибок API. */
     private fun mapKeycloakTokenError(status: Int, body: String, isRefresh: Boolean = false): ApiException {
         val parsed = runCatching { kcJson.parseToJsonElement(body).jsonObject }.getOrNull()
         val errorCode = parsed?.get("error")?.jsonPrimitive?.content
@@ -569,6 +622,7 @@ internal class KeycloakAuthBackend private constructor(
     }
 
     companion object {
+        /** Создаёт backend по переменным окружения KEYCLOAK_*; null, если KEYCLOAK_URL не задан. */
         fun fromEnvironment(): KeycloakAuthBackend? {
             val url = System.getenv("KEYCLOAK_URL")?.trimEnd('/') ?: return null
             val realm = System.getenv("KEYCLOAK_REALM") ?: "shopkmp"
@@ -584,8 +638,13 @@ internal class KeycloakAuthBackend private constructor(
     }
 }
 
+/** Данные аутентифицированного пользователя, извлечённые из проверенного JWT. */
 internal data class AuthenticatedPrincipal(val userId: String, val email: String?, val fullName: String, val roles: Set<String> = emptySet())
 
+/**
+ * Хеширование паролей. Новые пароли хешируются Argon2;
+ * для старых записей формата "salt:hash" поддерживается проверка PBKDF2.
+ */
 internal object Passwords {
     private val random = SecureRandom()
 
@@ -593,6 +652,7 @@ internal object Passwords {
         Password.hash(value).addRandomSalt().withArgon2().result
 
     fun verify(value: String, stored: String): Boolean {
+        // Наличие ":" в записи — признак старого формата PBKDF2 (salt:hash в Base64).
         if (stored.contains(":")) return verifyPbkdf(value, stored)
         return Password.check(value, stored).withArgon2()
     }
@@ -612,6 +672,7 @@ internal object Passwords {
     }
 }
 
+/** Хеширование PIN-кодов устройств (Argon2). */
 internal object PinHashes {
     fun hash(pin: String): String =
         Password.hash(pin).addRandomSalt().withArgon2().result
@@ -620,8 +681,10 @@ internal object PinHashes {
         Password.check(pin, stored).withArgon2()
 }
 
+/** Запись refresh-токена в памяти: владелец и срок действия. */
 internal data class TokenRecord(val userId: String, val expiresAt: Instant)
 
+/** Пара токенов, выпущенная локальным [TokenService]. */
 internal data class IssuedToken(val accessToken: String, val refreshToken: String, val expiresIn: Int) {
     fun toResponse(userId: String) = TokenResponse(userId, accessToken, refreshToken, expiresIn)
 }

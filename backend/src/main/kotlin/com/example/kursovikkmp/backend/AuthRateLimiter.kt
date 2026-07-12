@@ -10,8 +10,15 @@ import redis.clients.jedis.Jedis
 import redis.clients.jedis.JedisPool
 import java.net.URI
 
+/**
+ * Ограничитель частоты запросов к auth-эндпоинтам по IP клиента
+ * (фиксированное окно, лимиты — в [AppConstants]).
+ * При заданном REDIS_URL счётчики хранятся в Redis и работают на все реплики;
+ * иначе — в памяти процесса (лимиты действуют только в рамках одного инстанса).
+ */
 internal class AuthRateLimiter {
     private val logger = LoggerFactory.getLogger(AuthRateLimiter::class.java)
+    /** Окно счётчика: число обращений и момент сброса. */
     private data class Window(val hits: Int, val resetAt: Long)
 
     private val buckets = ConcurrentHashMap<String, Window>()
@@ -56,6 +63,7 @@ internal class AuthRateLimiter {
         }, "AuthRateLimiter-sweeper").apply { isDaemon = true; start() }
     }
 
+    /** Удаляет истёкшие окна; при переполнении вытесняет самые старые (ограничение памяти). */
     private fun sweepExpired() {
         val now = System.currentTimeMillis()
         val iterator = buckets.entries.iterator()
@@ -71,6 +79,11 @@ internal class AuthRateLimiter {
         }
     }
 
+    /**
+     * Определяет IP клиента. Заголовок X-Forwarded-For учитывается только
+     * от доверенных прокси (TRUSTED_PROXIES) — иначе лимит можно было бы
+     * обойти подделкой заголовка.
+     */
     private fun clientIp(call: ApplicationCall): String {
         val remote = call.request.local.remoteAddress
         if (trustedProxies.isNotEmpty() && remote in trustedProxies) {
@@ -84,6 +97,7 @@ internal class AuthRateLimiter {
         return remote
     }
 
+    /** Возвращает true, если запрос укладывается в лимит своего эндпоинта; иначе false (HTTP 429). */
     fun allow(call: ApplicationCall): Boolean {
         val ip = clientIp(call)
         val path = call.request.uri.removePrefix("/api/v1")
@@ -126,6 +140,7 @@ internal class AuthRateLimiter {
         return window!!.hits <= limit
     }
 
+    /** Атомарный INCR+EXPIRE через Lua-скрипт; при сбое Redis — откат на счётчики в памяти. */
     private fun redisAllow(pool: JedisPool, key: String, limit: Int): Boolean {
         return runCatching {
             pool.resource.use { jedis ->
