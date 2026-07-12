@@ -88,6 +88,14 @@
         }
       ],
       "realmRoles": ["admin", "user", "token-exchange"]
+    },
+    {
+      "username": "service-account-shopkmp-backend",
+      "enabled": true,
+      "serviceAccountClientId": "shopkmp-backend",
+      "clientRoles": {
+        "realm-management": ["manage-users", "view-users"]
+      }
     }
   ]
 }

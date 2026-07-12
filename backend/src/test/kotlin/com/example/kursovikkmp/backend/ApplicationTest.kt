@@ -1522,7 +1522,7 @@ class ApplicationTest {
         }
 
         runBlocking {
-            OrderService().cancelExpiredOrders(60, 60)
+            OrderService(MockPaymentGatewayClient()).cancelExpiredOrders(60, 60)
         }
 
         val orderAfter = client.get("/api/v1/orders/$orderId") { bearerAuth(accessToken) }

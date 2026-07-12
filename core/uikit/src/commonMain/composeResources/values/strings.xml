@@ -87,4 +87,20 @@
     <string name="error">Error</string>
     <string name="retry">Retry</string>
     <string name="current_device">Текущее устройство</string>
+
+    <!-- Error Strings -->
+    <string name="error_serialization">Ошибка сериализации</string>
+    <string name="error_server_sign">Ошибка серверной подписи</string>
+    <string name="error_timeout">Тайм-аут соединения</string>
+    <string name="error_title">Ошибка</string>
+    <string name="error_generic">Что-то пошло не так, попробуйте позже</string>
+    <string name="button_ok">ОК</string>
+    <string name="error_something_went_wrong">Что-то пошло не так</string>
+    <string name="error_try_again_later">Попробуйте позже</string>
+    <string name="button_try_again">Попробовать снова</string>
+    <string name="button_back">Назад</string>
+    <string name="button_reconnect">Переподключиться</string>
+    <string name="error_no_internet">Нет подключения к интернету</string>
+    <string name="error_reconnecting">Переподключение через %s сек</string>
+    <string name="error_contact_support">Обратитесь в поддержку</string>
 </resources>

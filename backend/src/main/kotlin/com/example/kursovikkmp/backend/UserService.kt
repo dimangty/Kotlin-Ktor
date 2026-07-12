@@ -1,6 +1,7 @@
 package com.example.kursovikkmp.backend
 
 import io.ktor.http.HttpStatusCode
+import org.slf4j.LoggerFactory
 import java.sql.SQLException
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +19,7 @@ internal class UserService(
     private val config: AppConfig,
     private val sessions: TokenService,
 ) {
+    private val logger = LoggerFactory.getLogger(UserService::class.java)
     private val localAuthEnabled = config.authBackend == "local"
 
     suspend fun login(request: LoginRequest): TokenResponse = withContext(Dispatchers.IO) {
@@ -79,18 +81,18 @@ internal class UserService(
                 insertUserHandlingAdminRace(realUserId, email, "", request.fullName.trim(), request.phone.trim(), adminFlag)
             } catch (e: ApiException) {
                 runCatching { kc.deleteKeycloakUser(realUserId) }
-                    .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                    .onFailure { err -> logger.warn("Rollback failed to delete Keycloak user $realUserId: ${err.message}", err) }
                 throw e
             } catch (e: Exception) {
                 runCatching { kc.deleteKeycloakUser(realUserId) }
-                    .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                    .onFailure { err -> logger.warn("Rollback failed to delete Keycloak user $realUserId: ${err.message}", err) }
                 throw e
             }
             try {
                 kc.login(LoginRequest(request.email, request.password), realUserId)
             } catch (e: Exception) {
                 runCatching { kc.deleteKeycloakUser(realUserId) }
-                    .onFailure { err -> System.err.println("WARN: Rollback failed to delete Keycloak user $realUserId: ${err.message}") }
+                    .onFailure { err -> logger.warn("Rollback failed to delete Keycloak user $realUserId: ${err.message}", err) }
                 transaction {
                     UsersTable.deleteWhere { UsersTable.id eq uuidFrom(realUserId) }
                 }

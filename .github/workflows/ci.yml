@@ -44,10 +44,7 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Backend tests
-        run: ./gradlew :backend:test
-
-      - name: All tests (includes commonTest)
+      - name: Run all tests
         run: ./gradlew test
 
   detekt:
@@ -72,13 +69,6 @@ jobs:
 
   postgres-integration:
     runs-on: ubuntu-latest
-
-    services:
-      docker:
-        image: docker:dind
-        options: --privileged
-        volumes:
-          - /var/run/docker.sock:/var/run/docker.sock
 
     steps:
       - uses: actions/checkout@v4

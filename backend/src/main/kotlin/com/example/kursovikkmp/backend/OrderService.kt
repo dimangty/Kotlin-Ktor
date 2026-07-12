@@ -24,7 +24,7 @@ import org.jetbrains.exposed.sql.update
 
 private val orderJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
-internal class OrderService {
+internal class OrderService(private val paymentGateway: PaymentGatewayClient) {
     suspend fun createOrder(userId: String, request: CreateOrderRequest, idempotencyKey: String? = null): OrderDto = withContext(Dispatchers.IO) {
         transaction {
             if (!idempotencyKey.isNullOrBlank()) {
@@ -211,7 +211,7 @@ internal class OrderService {
     }
 
     suspend fun cancelOrder(userId: String, orderId: String): OrderDto = withContext(Dispatchers.IO) {
-        transaction {
+        val paymentInfo = transaction {
             val row = OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.forUpdate().singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "ORDER_NOT_FOUND", "Order not found")
             if (row[OrdersTable.userId].toString() != userId) {
@@ -231,14 +231,19 @@ internal class OrderService {
                 throw ApiException(HttpStatusCode.Conflict, "CANCEL_NOT_ALLOWED", "Order cannot be cancelled")
             }
             returnOrderStock(orderId)
-            row[OrdersTable.paymentId]?.let { paymentId ->
+            val paymentId = row[OrdersTable.paymentId]
+            val info = if (paymentId != null) {
                 val paymentRow = PaymentsTable.selectAll().where { PaymentsTable.id eq paymentId }.singleOrNull()
                 if (paymentRow != null) {
-                    finalizePaymentOnCancel(paymentId, PaymentStatus.valueOf(paymentRow[PaymentsTable.status]))
-                }
-            }
-            OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto()
+                    Triple(paymentId, PaymentStatus.valueOf(paymentRow[PaymentsTable.status]), paymentRow[PaymentsTable.amount])
+                } else null
+            } else null
+            Pair(OrdersTable.selectAll().where { OrdersTable.id eq uuidFrom(orderId) }.single().toOrderDto(), info)
         }
+        paymentInfo.second?.let { (paymentId, status, amount) ->
+            finalizePaymentOnCancel(paymentId, status, amount)
+        }
+        paymentInfo.first
     }
 
     suspend fun transitionOrderStatus(orderId: String, newStatus: OrderStatus): OrderDto = withContext(Dispatchers.IO) {
@@ -264,6 +269,7 @@ internal class OrderService {
 
     suspend fun cancelExpiredOrders(pendingOlderThanMinutes: Int, authorizedOlderThanMinutes: Int): Int = withContext(Dispatchers.IO) {
         var cancelled = 0
+        val gatewayCalls = mutableListOf<suspend () -> Unit>()
         transaction {
             val pendingCutoff = Instant.now().minusSeconds(pendingOlderThanMinutes * 60L)
             val pendingExpired = (OrdersTable innerJoin PaymentsTable)
@@ -282,7 +288,9 @@ internal class OrderService {
                 }
                 returnOrderStock(orderId.toString())
                 row[OrdersTable.paymentId]?.let { paymentId ->
-                    finalizePaymentOnCancel(paymentId, PaymentStatus.PENDING)
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
+                    }
                 }
                 cancelled++
             }
@@ -304,23 +312,44 @@ internal class OrderService {
                 }
                 returnOrderStock(orderId.toString())
                 row[OrdersTable.paymentId]?.let { paymentId ->
-                    finalizePaymentOnCancel(paymentId, PaymentStatus.AUTHORIZED)
+                    val amount = row[PaymentsTable.amount]
+                    gatewayCalls.add { finalizePaymentOnCancel(paymentId, PaymentStatus.AUTHORIZED, amount) }
                 }
                 cancelled++
             }
         }
+        gatewayCalls.forEach { it.invoke() }
         cancelled
     }
 
-    private fun finalizePaymentOnCancel(paymentId: java.util.UUID, paymentStatus: PaymentStatus) {
-        val nextStatus = when (paymentStatus) {
-            PaymentStatus.CAPTURED -> PaymentStatus.REFUNDED
-            PaymentStatus.AUTHORIZED -> PaymentStatus.REFUNDED
-            PaymentStatus.PENDING -> PaymentStatus.CANCELLED
+    private suspend fun finalizePaymentOnCancel(paymentId: java.util.UUID, paymentStatus: PaymentStatus, amount: java.math.BigDecimal) {
+        when (paymentStatus) {
+            PaymentStatus.AUTHORIZED -> {
+                val success = paymentGateway.void(paymentId.toString())
+                transaction {
+                    val nextStatus = if (success) PaymentStatus.REFUNDED else PaymentStatus.REFUND_PENDING
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = nextStatus.name
+                    }
+                }
+            }
+            PaymentStatus.CAPTURED -> {
+                val success = paymentGateway.refund(paymentId.toString(), amount)
+                transaction {
+                    val nextStatus = if (success) PaymentStatus.REFUNDED else PaymentStatus.REFUND_PENDING
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = nextStatus.name
+                    }
+                }
+            }
+            PaymentStatus.PENDING -> {
+                transaction {
+                    PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
+                        it[PaymentsTable.status] = PaymentStatus.CANCELLED.name
+                    }
+                }
+            }
             else -> return
-        }
-        PaymentsTable.update({ PaymentsTable.id eq paymentId }) {
-            it[PaymentsTable.status] = nextStatus.name
         }
     }
 

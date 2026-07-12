@@ -2,11 +2,13 @@ package com.example.kursovikkmp.backend
 
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 
 internal class AdminAuditLog(path: String?) {
+    private val logger = LoggerFactory.getLogger(AdminAuditLog::class.java)
     private val path: Path? = path?.let(Path::of)
     private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
     private val writerThread: Thread?
@@ -49,7 +51,7 @@ internal class AdminAuditLog(path: String?) {
             put("traceId", traceId)
         }.toString() + "\n"
         if (!logQueue.offer(entry)) {
-            System.err.println("AdminAuditLog queue full, dropping entry")
+            logger.warn("AdminAuditLog queue full, dropping entry")
         }
     }
 
@@ -69,12 +71,13 @@ internal class AdminAuditLog(path: String?) {
                 java.nio.file.StandardOpenOption.APPEND,
             )
         }.onFailure { error ->
-            System.err.println("Failed to write admin audit log to $target: ${error.message}")
+            logger.error("Failed to write admin audit log to $target: ${error.message}", error)
         }
     }
 }
 
 internal class AccessLog(path: String?) {
+    private val logger = LoggerFactory.getLogger(AccessLog::class.java)
     private val path: Path? = path?.let(Path::of)
     private val logQueue = java.util.concurrent.LinkedBlockingQueue<String>(10_000)
     private val writerThread: Thread?
@@ -117,7 +120,7 @@ internal class AccessLog(path: String?) {
             if (traceId != null) put("traceId", traceId)
         }.toString() + "\n"
         if (!logQueue.offer(entry)) {
-            System.err.println("AccessLog queue full, dropping entry")
+            logger.warn("AccessLog queue full, dropping entry")
         }
     }
 
@@ -137,7 +140,7 @@ internal class AccessLog(path: String?) {
                 java.nio.file.StandardOpenOption.APPEND,
             )
         }.onFailure { error ->
-            System.err.println("Failed to write access log to $target: ${error.message}")
+            logger.error("Failed to write access log to $target: ${error.message}", error)
         }
     }
 }

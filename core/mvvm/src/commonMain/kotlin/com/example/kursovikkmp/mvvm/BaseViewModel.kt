@@ -33,6 +33,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jetbrains.compose.resources.StringResource
+import kursovikkmp.core.uikit.generated.resources.Res
+import kursovikkmp.core.uikit.generated.resources.button_ok
+import kursovikkmp.core.uikit.generated.resources.error_generic
+import kursovikkmp.core.uikit.generated.resources.error_serialization
+import kursovikkmp.core.uikit.generated.resources.error_server_sign
+import kursovikkmp.core.uikit.generated.resources.error_timeout
+import kursovikkmp.core.uikit.generated.resources.error_title
 import org.koin.mp.KoinPlatform.getKoin
 
 @Stable
@@ -48,8 +55,8 @@ abstract class BaseViewModel<
     >(initialState: TState) : ViewModel(), UiEventReducer<TUiEvent> {
     private val singleClickService by getKoin().inject<SingleClickService>()
     private val connectivityService by getKoin().inject<ConnectivityService>()
-    private val lceStateManager by getKoin().inject<LceStateManager>()
-    private val topBarStateManager by getKoin().inject<TopBarStateManager>()
+    private val lceStateManager by lazy { LceStateManager(deviceService) }
+    private val topBarStateManager by lazy { TopBarStateManager() }
     private val stringsService by getKoin().inject<StringsService>()
     protected val appNavigator by getKoin().inject<AppNavigator>()
     protected val deviceService by getKoin().inject<DeviceService>()
@@ -65,10 +72,37 @@ abstract class BaseViewModel<
 
     protected val state: TState get() = stateFlow.value.state
 
+    /**
+     * Atomically updates the screen state without external locking.
+     *
+     * Uses [MutableStateFlow.update] which performs an atomic compare-and-swap, making
+     * this safe for concurrent synchronous calls.
+     *
+     * Use this for **pure, non-suspending** transformations (e.g., copying a field,
+     * toggling a flag, applying input changes). Do not use this method if the transform
+     * lambda contains suspension points.
+     */
     protected fun updateState(transform: TState.() -> TState) {
         _stateFlow.update { it.copy(state = transform.invoke(it.state)) }
     }
 
+    /**
+     * Serializes suspend state transformations via [stateMutex] to prevent interleaving.
+     *
+     * When multiple coroutines call this method concurrently, the mutex ensures they
+     * execute **sequentially**: a coroutine reads the current state, performs its
+     * suspension points (e.g. API calls, DB reads), and writes the new state before the
+     * next one starts. Without this serialization, two coroutines could read the same
+     * stale state, independently suspend, and then overwrite each other's writes.
+     *
+     * Use this for transformations that contain **suspension points** inside the lambda.
+     * For pure synchronous transformations, prefer [updateState] which uses CAS directly.
+     *
+     * Note: synchronous [updateState] calls are **not** serialized by this mutex and may
+     * interleave with a suspend transformation mid-flight. The final state write is still
+     * atomic thanks to [MutableStateFlow.update], but the suspend transform may see an
+     * intermediate state produced by a concurrent [updateState] call.
+     */
     protected fun updateStateSuspend(transform: suspend TState.() -> TState) {
         viewModelScope.launch {
             stateMutex.withLock {
@@ -155,7 +189,7 @@ abstract class BaseViewModel<
                     hideLoading()
                     showFullScreenError(
                         repeatAction = ::loadScreenDataInternal,
-                        errorTitle = "Serialization error",
+                        errorTitle = getString(Res.string.error_serialization),
                     )
                 }
 
@@ -163,7 +197,7 @@ abstract class BaseViewModel<
                     hideLoading()
                     showFullScreenError(
                         repeatAction = ::loadScreenDataInternal,
-                        errorTitle = "Server sign error",
+                        errorTitle = getString(Res.string.error_server_sign),
                     )
                 }
 
@@ -172,7 +206,7 @@ abstract class BaseViewModel<
                     hideLoading()
                     showFullScreenError(
                         repeatAction = ::loadScreenDataInternal,
-                        errorTitle = "Timeout error",
+                        errorTitle = getString(Res.string.error_timeout),
                     )
                 }
 
@@ -245,9 +279,9 @@ abstract class BaseViewModel<
             }
             emitDefaultEffect(
                 EpsBottomSheetState.ApiErrorBottomSheet(
-                    title = "Error",
-                    subtitle = msg ?: "Something went wrong, please try again later",
-                    bottomButtonTitle = "OK",
+                    title = getString(Res.string.error_title),
+                    subtitle = msg ?: getString(Res.string.error_generic),
+                    bottomButtonTitle = getString(Res.string.button_ok),
                 )
             )
         }

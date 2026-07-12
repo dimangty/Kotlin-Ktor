@@ -16,7 +16,7 @@ COPY backend/ backend/
 
 RUN ./gradlew :backend:installDist --no-daemon
 
-FROM eclipse-temurin:21-jdk-alpine
+FROM eclipse-temurin:21-jre-alpine
 
 RUN apk add --no-cache fontconfig ttf-dejavu
 

@@ -2,6 +2,7 @@ package com.example.kursovikkmp.backend
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import org.slf4j.LoggerFactory
 import org.flywaydb.core.Flyway
 import org.jetbrains.exposed.sql.Database
 import org.jetbrains.exposed.sql.SchemaUtils
@@ -13,6 +14,7 @@ import org.jetbrains.exposed.sql.transactions.transaction
 // Инициализация подключения к PostgreSQL через HikariCP, запуск Flyway-миграций
 // и возврат Database для Exposed-транзакций.
 internal object DatabaseFactory {
+    private val logger = LoggerFactory.getLogger(DatabaseFactory::class.java)
 
     fun init(config: AppConfig = AppConfig.fromEnvironment()): Database {
         val jdbcUrl = System.getenv("DATABASE_URL")
@@ -32,7 +34,7 @@ internal object DatabaseFactory {
                         "or DATABASE_URL/JDBC_DATABASE_URL. H2 fallback is only available in APP_ENV=local or tests."
                 )
             }
-            System.err.println("Database is not configured. Using H2 in-memory (PostgreSQL mode).")
+            logger.warn("Database is not configured. Using H2 in-memory (PostgreSQL mode).")
             val h2Config = HikariConfig().apply {
                 this.jdbcUrl = "jdbc:h2:mem:shopkmp;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
                 this.driverClassName = "org.h2.Driver"
@@ -64,7 +66,7 @@ internal object DatabaseFactory {
                 .load()
                 .migrate()
         } catch (error: Exception) {
-            System.err.println("Flyway migration failed, aborting startup: ${error.message}")
+            logger.error("Flyway migration failed, aborting startup: ${error.message}", error)
             throw error
         }
 

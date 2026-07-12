@@ -1,5 +1,6 @@
 package com.example.kursovikkmp.backend
 
+import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.Json
 internal class OpenSearchClient(
     private val baseUrl: String = System.getenv("OPENSEARCH_URL") ?: "http://localhost:9200",
 ) {
+    private val logger = LoggerFactory.getLogger(OpenSearchClient::class.java)
     private val httpClient: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
         .build()
@@ -30,7 +32,7 @@ internal class OpenSearchClient(
             )
             response.statusCode() in 200..201
         } catch (e: Exception) {
-            System.err.println("WARN: OpenSearch ensureIndex failed: ${e.message}")
+            logger.warn("OpenSearch ensureIndex failed: ${e.message}", e)
             false
         }
     }
@@ -46,7 +48,7 @@ internal class OpenSearchClient(
             )
             response.statusCode() in 200..201
         } catch (e: Exception) {
-            System.err.println("WARN: OpenSearch indexDocument $productId failed: ${e.message}")
+            logger.warn("OpenSearch indexDocument $productId failed: ${e.message}", e)
             false
         }
     }
@@ -61,7 +63,7 @@ internal class OpenSearchClient(
             )
             response.statusCode() in 200..404
         } catch (e: Exception) {
-            System.err.println("WARN: OpenSearch deleteDocument $productId failed: ${e.message}")
+            logger.warn("OpenSearch deleteDocument $productId failed: ${e.message}", e)
             false
         }
     }
@@ -84,7 +86,7 @@ internal class OpenSearchClient(
             )
             response.statusCode() in 200..201
         } catch (e: Exception) {
-            System.err.println("WARN: OpenSearch bulkIndex failed: ${e.message}")
+            logger.warn("OpenSearch bulkIndex failed: ${e.message}", e)
             false
         }
     }
@@ -115,7 +117,7 @@ internal class OpenSearchClient(
                 hits.ifEmpty { null }
             } else null
         } catch (e: Exception) {
-            System.err.println("WARN: OpenSearch search failed: ${e.message}")
+            logger.warn("OpenSearch search failed: ${e.message}", e)
             null
         }
     }
@@ -137,7 +139,7 @@ internal class OpenSearchClient(
                 }.getOrDefault(false)
             } else null
         } catch (e: Exception) {
-            System.err.println("WARN: OpenSearch isIndexEmpty failed: ${e.message}")
+            logger.warn("OpenSearch isIndexEmpty failed: ${e.message}", e)
             null
         }
     }

@@ -20,8 +20,6 @@ services:
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?KEYCLOAK_CLIENT_SECRET must be set in .env}
       KEYCLOAK_PIN_EXCHANGE_CLIENT_ID: shopkmp-pin-exchange
       KEYCLOAK_PIN_EXCHANGE_SECRET: ${KEYCLOAK_PIN_EXCHANGE_SECRET:?KEYCLOAK_PIN_EXCHANGE_SECRET must be set in .env}
-      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD must be set in .env}
       KEYCLOAK_REALM_ADMIN_PASSWORD: ${KEYCLOAK_REALM_ADMIN_PASSWORD:?KEYCLOAK_REALM_ADMIN_PASSWORD must be set in .env}
       OPENSEARCH_URL: http://opensearch:9200
       ACCESS_LOG_PATH: /var/log/shopkmp/shopkmp.access.log
@@ -31,7 +29,7 @@ services:
       ADMIN_AUDIT_LOG_PATH: /var/log/shopkmp/shopkmp.admin-audit.log
       REDIS_URL: redis://redis:6379
       TRUSTED_PROXIES: ""
-      JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/opt/app/truststore.jks -Djavax.net.ssl.trustStorePassword=changeit"
+      JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/opt/app/truststore.jks -Djavax.net.ssl.trustStorePassword=changeit" # changeit = default JKS truststore password (public certs only, not a secret)
     volumes:
       # Ktor backend пишет JSON access-логи сюда; их читает fluent-bit и шлёт в OpenSearch.
       - app_logs:/var/log/shopkmp
@@ -87,7 +85,9 @@ services:
       - shopkmp-network
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0
+    build:
+      context: .
+      dockerfile: docker/keycloak/Dockerfile
     container_name: shopkmp-keycloak
     entrypoint: ["/bin/bash", "/opt/keycloak/bin/entrypoint.sh"]
     ports:
@@ -111,7 +111,7 @@ services:
       keycloak-db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -kfsS https://127.0.0.1:8443/health/ready >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "bash -c \"exec 3<>/dev/tcp/127.0.0.1/8443 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3\" || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -196,6 +196,7 @@ services:
       - ./docker/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./docker/fluent-bit/parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - app_logs:/var/log/shopkmp:ro
+      - fluentbit_state:/var/log/shopkmp/state
     depends_on:
       opensearch:
         condition: service_healthy
@@ -216,3 +217,4 @@ volumes:
   app_logs:
   uploads_data:
   keycloak_tls:
+  fluentbit_state:

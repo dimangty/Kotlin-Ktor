@@ -119,16 +119,11 @@ internal class CartService {
                         it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
                     }
                 } else {
-                    CartItemsTable.insert {
-                        it[CartItemsTable.userId] = uuidFrom(userId)
-                        it[CartItemsTable.productId] = uuidFrom(productId)
-                        it[CartItemsTable.quantity] = request.quantity
-                        it[CartItemsTable.priceSnapshot] = product[ProductsTable.discountPrice] ?: product[ProductsTable.price]
-                    }
+                    throw ApiException(HttpStatusCode.NotFound, "CART_ITEM_NOT_FOUND", "Cart item not found")
                 }
             }
+            buildCart(userId)
         }
-        buildCart(userId)
     }
 
     suspend fun removeCartItem(userId: String, productId: String): CartDto = withContext(Dispatchers.IO) {
@@ -136,8 +131,8 @@ internal class CartService {
             CartItemsTable.deleteWhere {
                 (CartItemsTable.userId eq uuidFrom(userId)) and (CartItemsTable.productId eq uuidFrom(productId))
             }
+            buildCart(userId)
         }
-        buildCart(userId)
     }
 
     suspend fun clearCart(userId: String) = withContext(Dispatchers.IO) {

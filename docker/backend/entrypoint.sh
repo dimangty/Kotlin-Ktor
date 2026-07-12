@@ -3,7 +3,7 @@ set -euo pipefail
 
 CERT_FILE="/etc/keycloak-tls/server.crt.pem"
 TRUSTSTORE="/opt/app/truststore.jks"
-TRUSTSTORE_PASS="changeit"
+TRUSTSTORE_PASS="changeit" # NOTE: changeit is the default JKS truststore password — contains only public certificates, NOT a secret
 JAVA_CACERTS="${JAVA_HOME:-/opt/java/openjdk}/lib/security/cacerts"
 
 cp "$JAVA_CACERTS" "$TRUSTSTORE"

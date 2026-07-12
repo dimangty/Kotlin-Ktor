@@ -228,7 +228,7 @@ internal data class UpsertAddressRequest(
 )
 
 @Serializable
-internal enum class PaymentStatus { PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED, CANCELLED }
+internal enum class PaymentStatus { PENDING, AUTHORIZED, CAPTURED, REFUND_PENDING, REFUNDED, FAILED, CANCELLED }
 
 @Serializable
 internal data class PaymentDto(

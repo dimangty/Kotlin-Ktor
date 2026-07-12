@@ -14,7 +14,7 @@ import org.jetbrains.exposed.sql.update
 import java.sql.SQLException
 import java.time.Instant
 
-internal class PaymentService(private val orderService: OrderService) {
+internal class PaymentService(private val orderService: OrderService, private val paymentGateway: PaymentGatewayClient) {
     suspend fun getPayment(userId: String, paymentId: String): PaymentDto = withContext(Dispatchers.IO) {
         transaction {
             val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.singleOrNull()
@@ -108,15 +108,12 @@ internal class PaymentService(private val orderService: OrderService) {
     }
 
     suspend fun refundPayment(paymentId: String): PaymentDto = withContext(Dispatchers.IO) {
-        transaction {
+        val paymentInfo = transaction {
             val row = PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.forUpdate().singleOrNull()
                 ?: throw ApiException(HttpStatusCode.NotFound, "PAYMENT_NOT_FOUND", "Payment not found")
             val currentStatus = PaymentStatus.valueOf(row[PaymentsTable.status])
             if (currentStatus != PaymentStatus.CAPTURED && currentStatus != PaymentStatus.AUTHORIZED) {
                 throw ApiException(HttpStatusCode.Conflict, "INVALID_PAYMENT_STATUS", "Payment cannot be refunded in current status")
-            }
-            PaymentsTable.update({ PaymentsTable.id eq uuidFrom(paymentId) }) {
-                it[PaymentsTable.status] = PaymentStatus.REFUNDED.name
             }
             val orderId = row[PaymentsTable.orderId]
             val orderRow = OrdersTable.selectAll().where { OrdersTable.id eq orderId }.forUpdate().singleOrNull()
@@ -135,6 +132,17 @@ internal class PaymentService(private val orderService: OrderService) {
                     }
                 }
             }
+            Pair(row[PaymentsTable.id], row[PaymentsTable.amount])
+        }
+        val (pid, amount) = paymentInfo
+        val success = paymentGateway.refund(pid.toString(), amount)
+        transaction {
+            val nextStatus = if (success) PaymentStatus.REFUNDED else PaymentStatus.REFUND_PENDING
+            PaymentsTable.update({ PaymentsTable.id eq pid }) {
+                it[PaymentsTable.status] = nextStatus.name
+            }
+        }
+        transaction {
             PaymentsTable.selectAll().where { PaymentsTable.id eq uuidFrom(paymentId) }.single().toPaymentDto()
         }
     }

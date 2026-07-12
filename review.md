@@ -1,133 +1,106 @@
-# Code Review — ShopKMP (HomeWork)
+# Ревью проекта ShopKMP (HomeWork)
 
-Дата: 2026-07-11. Область: backend (Ktor + Exposed + Flyway), инфраструктура (docker-compose, Keycloak, OpenSearch, Fluent Bit), клиент (KMP: core/*, feature/*), CI. Сверка с ТЗ в корневом `README.md`.
+Дата: 2026-07-12. Область ревью: backend (Ktor), клиент (Compose Multiplatform), инфраструктура (docker-compose, Keycloak, OpenSearch, Fluent Bit), CI, тесты. Задание — корневой `README.md` (не изменялся).
 
-**Общий вывод:** проект в очень хорошем состоянии. Реализован полный REST-контракт из ТЗ (auth/PIN/token exchange, каталог, корзина, заказы, адреса, платежи с webhook, отзывы), схема БД соответствует ERD, есть Flyway-миграции, идемпотентность заказов, HMAC-подпись webhook с защитой от replay, PIN-lockout, rate limiting, Testcontainers-тесты (63 теста, последний прогон зелёный), CI с detekt. Токены на клиенте хранятся в Keychain / EncryptedSharedPreferences — как требует ТЗ. Найденные замечания ниже, сгруппированы по критичности.
+**Общая оценка.** Проект существенно превосходит объём ДЗ: реализован полный REST API по контракту, PIN-вход через token exchange, идемпотентность заказов, rate-limiting с Redis, Flyway-миграции, Swagger, CI с detekt и Testcontainers. Известные отклонения честно задокументированы в `docs/api-deviations.md`. Замечания ниже — то, что осталось поверх уже проделанной работы.
 
 ---
 
 ## High
 
-### H1. Backend не сможет установить TLS-соединение с Keycloak в собранном docker-compose контуре
+### H1. Healthcheck и entrypoint Keycloak полагаются на `curl`/`openssl`, которых нет в стоковом образе Keycloak 26
+`docker-compose.yml:114` (healthcheck через `curl`) и `docker/keycloak/entrypoint.sh` (`openssl req`, `curl` для health-wait и выдачи роли token-exchange) выполняются **внутри** контейнера `quay.io/keycloak/keycloak:26.0`. Официальные образы Keycloak 22+ собраны на ubi9-micro и не содержат ни `curl`, ни `openssl`. Если они действительно отсутствуют, `entrypoint.sh` упадёт на генерации сертификата (`set -euo pipefail`), healthcheck никогда не станет healthy, и весь стек не поднимется (`app` ждёт `keycloak: service_healthy`).
 
-**Где:** `docker-compose.yml` (`KEYCLOAK_URL: https://keycloak:8443`), `docker/keycloak/entrypoint.sh`, `backend/.../Auth.kt` (`HttpClient.newHttpClient()`), `Application.kt` (`JwkProviderBuilder`).
+**Рекомендация.** Проверить `docker compose up` на чистой машине. Надёжный вариант: собрать маленький кастомный образ Keycloak (multi-stage: ubi9 c curl/openssl → копирование в KC-образ) либо генерировать TLS-сертификат в отдельном init-контейнере, писавшем в volume `keycloak_tls`; healthcheck заменить на probe без curl, например `bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 ...'` через management-порт или `kc.sh` health-опции.
 
-**Проблема.** Keycloak при старте генерирует **самоподписанный** сертификат (`openssl req -x509 ...` в entrypoint.sh) в volume `keycloak_tls`, который смонтирован **только в контейнер keycloak**. Контейнер `app` ходит на `https://keycloak:8443` стандартным `java.net.http.HttpClient` и `JwkProviderBuilder` — без кастомного truststore (в коде и в compose нет ни `javax.net.ssl.trustStore`, ни `JAVA_TOOL_OPTIONS`, ни SSLContext-override). Дефолтный truststore JRE не доверяет самоподписанному сертификату, поэтому каждый вызов Keycloak (JWKS, register, login, refresh, token exchange) должен падать с `SSLHandshakeException` → весь auth-контур неработоспособен при `docker compose up` с дефолтными переменными. HTTP при этом выключен (`--http-enabled=false`), так что fallback на http внутри сети тоже недоступен.
+### H2. Backend использует пароль master-админа Keycloak в рантайме
+`Auth.kt:457-471` — `adminAccessToken()` получает токен через password grant `admin-cli` от имени `KEYCLOAK_ADMIN`/`KEYCLOAK_ADMIN_PASSWORD` (master realm) для создания/удаления пользователей и смены пароля. Полные креды администратора всего инстанса Keycloak живут в env приложения — компрометация контейнера `app` даёт контроль над всеми realm'ами. Это блаcт-радиус больше, чем задокументированный риск token exchange (M8 в `api-deviations.md`).
 
-*Оговорка:* вывод сделан статическим анализом; стоит подтвердить запуском стека (`docker compose up` → `POST /api/v1/auth/register`).
+**Рекомендация.** Завести confidential-клиент в realm `shopkmp` с service account и минимальными ролями `realm-management: manage-users` (+ `view-users`), получать токен через client credentials grant. `KEYCLOAK_ADMIN_PASSWORD` убрать из окружения `app` в `docker-compose.yml` (он нужен только самому Keycloak и entrypoint'у).
 
-**Рекомендация (варианты по убыванию корректности):**
-1. Смонтировать `keycloak_tls` (read-only) и в `app`, при старте контейнера импортировать `server.crt.pem` в truststore (`keytool -importcert` в entrypoint) и передать `-Djavax.net.ssl.trustStore=...` через `JAVA_TOOL_OPTIONS`.
-2. Генерировать сертификат от локального CA и добавить CA в оба контейнера.
-3. Для демо-контура: включить HTTP только на внутренней docker-сети (`KEYCLOAK_SCHEME=http`, `--http-enabled=true`, порт наружу не публиковать), оставив HTTPS для хостового 8443. Тогда явно задокументировать это в `docs/api-deviations.md`.
+### H3. Возврат средств при отмене заказа — заглушка: БД говорит REFUNDED, шлюз ничего не делает
+`OrderService.kt:315-325` (`finalizePaymentOnCancel`) переводит `AUTHORIZED/CAPTURED → REFUNDED` только в БД; вызова void/refund платёжного шлюза нет (признано в `api-deviations.md`). Для оплаченного заказа это финансовое расхождение: клиент видит «возврат», деньги реально не возвращены; фоновый `cancelExpiredOrders` делает то же массово.
+
+**Рекомендация.** Ввести интерфейс `PaymentGatewayClient` (confirm/void/refund) с mock-реализацией для демо, а переход в `REFUNDED` выполнять только по подтверждению шлюза (webhook/поллинг), с промежуточным статусом `REFUND_PENDING`. Минимум — не позволять `CANCELLED` заказу иметь `REFUNDED` платёж без записи о транзакции возврата.
+
+### H4. `LceStateManager` и `TopBarStateManager` — Koin-синглтоны, разделяемые всеми ViewModel
+`Di.mvvm.kt` регистрирует их как `single`, а каждый `BaseViewModel` в `init` подписывается на общий `lceState`/`topBarState` и копирует их в свой `stateFlow` (`BaseViewModel.kt:80-93`). В `MainContainerScreen` одновременно живут HomeViewModel, CatalogViewModel, CartViewModel, ProfileViewModel и др. — loading/ошибка одного экрана «протекает» в состояние всех остальных; `initCheckInternetAction` перезатирается последней созданной VM; `initializeIsRootScreen(true)` от корневого экрана остаётся выставленным для всех.
+
+**Рекомендация.** Сделать `LceStateManager`/`TopBarStateManager` per-screen: `factory` в Koin (и создавать в конструкторе VM), либо Koin scope на экран, либо хранить LCE-состояние прямо в `ScreenState` конкретной VM. Заодно уйдёт скрытая связность через `getKoin().inject` в базовом классе (Service Locator вместо конструкторной инъекции — сложнее тестировать).
 
 ---
 
 ## Medium
 
-### M1. `KeycloakAuthBackend.principal()` разбирает JWT без проверки подписи
+### M1. Остаточный риск token exchange (impersonation) — признанный «top operational risk»
+Митигаций уже много (отдельный клиент `shopkmp-pin-exchange`, роль `token-exchange`, `:?err` fail-fast для секретов), но утечка `KEYCLOAK_PIN_EXCHANGE_SECRET` по-прежнему означает выпуск токенов за любого пользователя (`Auth.kt:247-262`).
 
-**Где:** `backend/.../Auth.kt:233-254`, вызывается из `UserService.userByAccessToken`.
+**Рекомендация.** Довести задокументированный план: секреты в Vault/KMS с ротацией; алёртинг в Keycloak на аномальную частоту token-exchange (event listener → OpenSearch, дашборд уже есть); рассмотреть ограничение exchange по списку client scopes/ролей целевого пользователя (не выдавать admin-токены через exchange).
 
-**Проблема.** Метод декодирует payload и доверяет `sub`/`roles` без криптографической проверки. Сегодня это неэксплуатируемо: в Keycloak-режиме все защищённые маршруты обёрнуты в `authenticate("keycloak-jwt")` (подпись проверяет ktor через JWKS), а fallback-ветки `requireUser`/`/uploads/users` достижимы только при `keycloak == null`. Но `ShopStore.userByAccessToken` — публичная точка входа: один новый маршрут, вызвавший её в Keycloak-режиме, = полный обход аутентификации. Это «мина» в одном рефакторинге от инцидента.
+### M2. Стек backend отступает от ТЗ: плоский пакет, ручной DI, статический OpenAPI, нет Micrometer
+ТЗ требует Koin, доменные пакеты `plugins/auth/users/...`, генерацию OpenAPI Gradle-плагином Ktor и микрометрики (`README.md`, раздел «Технологический стек backend»). Фактически — 23 файла в одном пакете `com.example.kursovikkmp.backend`, ручная сборка зависимостей в `Application.kt:79-92`, `openapi.json` в ресурсах, из мониторинга только `/health*`. Отклонения задокументированы, но остаются несоответствием заданию.
 
-**Рекомендация:** проверять подпись внутри `principal()` тем же `JwkProvider` (или переиспользовать верификатор из `Application.kt`), либо бросать исключение, если метод вызван при `keycloak != null` вне тестов. Как минимум — предупреждающий KDoc + тест, фиксирующий, что маршруты не вызывают его в Keycloak-режиме.
+**Рекомендация.** Поэтапно: (1) разнести файлы по пакетам `auth/users/catalog/cart/orders/payments/reviews/db` — переименование без изменения логики; (2) подключить Koin для сервисов (клиент уже на Koin — паттерн знаком); (3) добавить `ktor-server-metrics-micrometer` + Prometheus registry (эндпоинт `/metrics`); (4) переключить OpenAPI на генерацию плагином, статический файл оставить как fallback.
 
-### M2. CORS: `allowHost()` по умолчанию разрешает только схему `http`
+### M3. Логирование ошибок backend — `System.err.println` без уровней, формата и traceId
+Во всех сервисах и фоновых задачах (`Application.kt:112,118,126,134`, `Auth.kt`, `AuthRateLimiter.kt` и др.) ошибки пишутся в stderr плоским текстом. В OpenSearch уезжают только access- и audit-логи; ошибки приложения в конвейер наблюдаемости не попадают, соотнести их с `traceId` запроса нельзя. ТЗ явно требует Logback + logstash-logback-encoder.
 
-**Где:** `Application.kt:151-153`.
+**Рекомендация.** Завести SLF4J-логгер (Logback уже в classpath у Ktor), настроить JSON-encoder в файл `/var/log/shopkmp/shopkmp.app.log`, добавить третий tail-input в `fluent-bit.conf`, прокидывать `traceId` через MDC в Monitoring-интерцепторе.
 
-**Проблема.** В Ktor `allowHost(host)` без параметра `schemes` допускает только `http://host`. Любой боевой web-origin из `ALLOWED_ORIGINS` (https) не пройдёт preflight — CORS-конфигурация фактически не работает для production-сценария, ради которого и сделана.
+### M4. Глобально-уникальный `Idempotency-Key` (V15) даёт HTTP 500 при коллизии между пользователями
+PK — `(key, user_id, endpoint)`, но V15 добавил уникальный индекс по `key`: повтор ключа другим пользователем или на другом endpoint падает с `INTERNAL_ERROR` (признано в `api-deviations.md`). 500 на валидный по сути запрос — некорректная семантика и потенциальный DoS-вектор (можно «занять» чужой ключ, если ключи предсказуемы).
 
-**Рекомендация:** парсить значение с указанием схемы (`allowHost(hostWithoutScheme, schemes = listOf("https"))`), либо принимать в `ALLOWED_ORIGINS` полные origin'ы и раскладывать на host+scheme.
+**Рекомендация.** Либо убрать глобальный индекс V15 и оставить скоуп `(key, user_id, endpoint)` (стандартная семантика Stripe-style идемпотентности), либо ловить нарушение уникальности и отвечать `409 IDEMPOTENCY_KEY_CONFLICT` с понятным сообщением.
 
-### M3. Rate limiter: `X-Forwarded-For` принимается только для IPv4
+### M5. Модульная структура клиента не работает на границы: все экраны живут в `feature/main/.../container`
+Есть модули `feature/profile/{data,domain}`, `feature/home/{home-data,home-domain}`, но UI и ViewModel'и каталога, корзины, заказов, профиля, устройств, карточки товара — ~35 файлов — лежат в одном пакете `main.container` модуля `feature/main`. `MainContainerViewModel.kt` — 796 строк. Границы фич декларированы, но не соблюдаются; `feature/main` фактически god-module.
 
-**Где:** `AuthRateLimiter.clientIp()` — регэксп `^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$`.
+**Рекомендация.** Перенести экраны в свои фичи (`feature/profile/ui`, `feature/cart`, `feature/orders`, ...), контейнеру оставить только табы и навигацию. `MainContainerViewModel` разрезать по обязанностям (поиск, сессия, корзинный бейдж) — тесты `MainContainerViewModelTest` подскажут швы.
 
-**Проблема.** За доверенным прокси клиенты с IPv6-адресами не распознаются → все попадают в общий bucket по IP прокси. Один злоумышленник исчерпывает лимит `register` (3/мин) и `login` (5/мин) для **всех** пользователей — простой DoS на вход в систему. Дополнительно берётся *первый* элемент XFF, который контролируется клиентом при цепочке из нескольких прокси.
+### M6. Fluent Bit без `DB` — рестарт коллектора дублирует все логи в OpenSearch
+`docker/fluent-bit/fluent-bit.conf`: оба tail-input имеют `Read_from_Head true` и не имеют `DB` (файла позиции). Любой перезапуск fluent-bit перечитывает лог с начала — дубликаты документов в `shopkmp-logs-*`/`shopkmp-audit-*`, метрики по логам искажаются.
 
-**Рекомендация:** поддержать IPv6 (проверять через `InetAddress`/`InetAddresses`-парсер, а не регэксп), и брать первый адрес **справа**, не принадлежащий доверенным прокси, а не первый слева.
+**Рекомендация.** Добавить `DB /var/log/shopkmp/flb_access.db` (volume уже смонтирован, но `:ro` — понадобится отдельный writable volume под state) и `Mem_Buf_Limit`; опционально `Rotate_Wait` для ротации.
 
-### M4. Несогласованная финализация платежа при отмене заказа
+### M7. Тестовое покрытие неровное: платёжный и корзинный домены backend, а также большинство клиентских VM без тестов
+Backend: 7 тестовых классов, но целенаправленных тестов на `CartService` (слияние при гонке insert/update), `PaymentService` (webhook: подпись, окно времени, дедуп, переходы статусов) нет — а это самые рискованные места. Клиент: тесты есть у `RequestExecutor`, `AuthServiceImpl`, `MainContainerViewModel`, home-data; Pin/Login/Cart/Checkout VM — без тестов. `PostgresIntegrationTest` покрывает только checkout.
 
-**Где:** `OrderService.cancelOrder` (AUTHORIZED → `REFUNDED`) vs `OrderService.cancelExpiredOrders` (AUTHORIZED → `CANCELLED`).
-
-**Проблема.** Один и тот же бизнес-случай — отмена заказа с авторизованным платежом — даёт разные конечные статусы платежа в зависимости от того, кто отменил (пользователь или фоновая задача). Ни один путь не выполняет void/refund на стороне шлюза (для демо допустимо, но у захолдированных средств останется «висящая» авторизация).
-
-**Рекомендация:** выделить общий helper «отменить заказ + финализировать платёж» с единой матрицей переходов; для AUTHORIZED зафиксировать один статус (логичнее `REFUNDED`/`VOIDED`) и отметить в `api-deviations.md`, что вызов шлюза — заглушка.
-
-### M5. Отклонение от заявленного в ТЗ стека/структуры backend не задокументировано полностью
-
-**Где:** весь `backend/` vs корневой `README.md` (раздел «Технологический стек backend»).
-
-**Проблема.** ТЗ обещает: пакет `ru.shopkmp` со структурой `plugins/ auth/ users/ catalog/ ...`, DI на Koin, OpenAPI «генерация из кода Gradle-плагином Ktor». Реализация: один плоский пакет `com.example.kursovikkmp.backend` (28 файлов), ручное связывание зависимостей без Koin, статический `openapi.json` из ресурсов. Это осознанные и разумные упрощения, но `docs/api-deviations.md` покрывает в основном API-контракт — деviations по стеку (кроме поиска) не зафиксированы. Для проверки работы по ТЗ это заметное расхождение.
-
-**Рекомендация:** добавить в `api-deviations.md` раздел «Stack deviations» (пакет, DI, OpenAPI), либо привести код к заявленному: разложить по подпакетам `auth/ users/ catalog/ cart/ orders/ payments/ reviews/ db/ plugins/` — это же снимет и замечание L3 про god-фасад.
-
-### M6. Доступ к аватарам: код противоречит документации
-
-**Где:** `Application.kt` (`/uploads/users/{path...}` — только владелец или admin), `docs/api-deviations.md` («all authenticated users can view avatars»).
-
-**Проблема.** Документ говорит, что любой аутентифицированный пользователь видит аватары, код возвращает 403 всем, кроме владельца. Если аватар когда-либо появится в чужом UI (отзывы, «мои устройства» и т.п.) — будет битая картинка. Сейчас страдает только консистентность, но одно из двух точно неверно.
-
-**Рекомендация:** выбрать поведение и синхронизировать: либо ослабить проверку до «любой Bearer», либо поправить строку в deviations-доке.
+**Рекомендация.** Приоритет: (1) unit-тесты webhook-пути `PaymentService` (валидная/невалидная подпись, replay, идемпотентность); (2) конкурентный `addCartItem`; (3) `PinViewModel`/`LoginViewModel` (сценарии attemptsLeft/lockedUntil — уникальная логика проекта); (4) расширить Postgres-интеграцию на PIN-login и отмену заказа со стоком.
 
 ---
 
 ## Low
 
-### L1. `docs/api-deviations.md` устарел в части поиска
+### L1. Захардкоженные английские строки UI при русской аудитории
+`BaseViewModel.kt:158-249` («Serialization error», «Something went wrong, please try again later», «Error», «OK») и `LceStateManager` («Something went wrong») минуют `StringsService`, хотя механизм локализации есть и используется. Рекомендация: перенести в ресурсы `StringResource`, дефолт — русский.
 
-Шапка документа: «Search uses PostgreSQL FTS … OpenSearch is wired only for logs». Фактически `SearchService` сначала запрашивает OpenSearch (с fallback на PG FTS), а `CatalogService.createProduct/updateProduct/deleteProduct` синхронизируют индекс; при старте выполняется bulk-index. Документ описывает предыдущую итерацию.
-**Рекомендация:** обновить абзац: «OpenSearch — primary, PostgreSQL FTS — fallback при недоступности/пустом результате».
+### L2. Два пути обновления состояния в `BaseViewModel` с разной синхронизацией
+`updateState` пишет напрямую, `updateStateSuspend` — под `stateMutex` (`BaseViewModel.kt:68-78`). `MutableStateFlow.update` сам по себе атомарен (CAS), так что mutex защищает только от чередования suspend-трансформаций; смешение двух путей делает гарантии неочевидными. Рекомендация: оставить один путь (CAS-`update` без mutex достаточно, если трансформации чистые) и задокументировать контракт.
 
-### L2. README (HomeWork) ссылается на несуществующий корневой `Dockerfile`
+### L3. Дублирование маршрута `/uploads/users/{path...}` в `Application.kt`
+Ветки keycloak/локального режима (`Application.kt:289-346`) повторяют ~40 строк (резолв пути, проверка владельца, отдача файла). Рекомендация: извлечь общий helper `serveUserUpload(call, userId, isAdmin)`; различаться должен только способ аутентификации.
 
-Раздел «Инфраструктура запуска» перечисляет «`Dockerfile` для контейнера backend API», но в корне HomeWork его нет — сборка идёт через `docker/backend/Dockerfile` (комментарий внутри него тоже ссылается на «корневой Dockerfile»). Работоспособности не мешает, но инструкция вводит в заблуждение.
-**Рекомендация:** поправить формулировку в HomeWork/README и комментарий в Dockerfile (корневой `README.md` по условию не трогать).
+### L4. CI: лишний dind-сервис и двойной прогон тестов
+`.github/workflows/ci.yml`: job `postgres-integration` объявляет service `docker:dind` с privileged и монтированием host-сокета — на `ubuntu-latest` Docker уже есть, сервис не используется. Job `test` запускает `:backend:test`, затем `./gradlew test` прогоняет backend-тесты повторно. Рекомендация: убрать dind-сервис; в `test` оставить один вызов `./gradlew test`.
 
-### L3. `ShopStore` — фасад на ~300 строк чистого делегирования
+### L5. PATCH `/cart/items/{productId}` создаёт позицию, если её не было
+`CartService.kt:121-128` — PATCH с `quantity > 0` для отсутствующей позиции делает insert. По контракту PATCH меняет существующую позицию; логичнее `404 CART_ITEM_NOT_FOUND`. Также `buildCart` в `updateCartItem`/`removeCartItem` выполняется во второй транзакции после мутации — ответ может включать параллельные изменения (безопасно, но неатомарно). Рекомендация: вернуть 404 для отсутствующей позиции; `buildCart` вызывать внутри той же транзакции.
 
-Все маршруты получают `ShopStore`, который пробрасывает вызовы в 8 сервисов 1:1. Плюс дублирующиеся импорты (`selectAll` и явно, и через `org.jetbrains.exposed.sql.*`).
-**Рекомендация:** передавать сервисы в route-функции напрямую (или ввести лёгкий DI — Koin и так заявлен в ТЗ), фасад удалить; почистить wildcard-импорты (detekt-правило `WildcardImport`).
+### L6. Рантайм-образ backend — JDK вместо JRE
+`docker/backend/Dockerfile:19` использует `eclipse-temurin:21-jdk-alpine`; ТЗ упоминает `21-jre-alpine`. JRE-образ меньше и с меньшей поверхностью атаки; `keytool`, нужный entrypoint'у, в JRE есть. Рекомендация: перейти на `21-jre-alpine`.
 
-### L4. Дублирование кода регистрации и `Application.module()`
-
-`ShopStore.register`: ветки Keycloak/local повторяют одну и ту же обработку `23505` с retry `isAdmin=false` и rollback-очисткой; `insertUser`-вызовы повторяются 4 раза. В `Application.module()` блок из 8 регистраций маршрутов продублирован в if/else по `keycloak != null`.
-**Рекомендация:** извлечь `insertUserHandlingAdminRace(...)`, а список маршрутов — в приватную функцию `Route.protectedApi(store, audit)` и вызывать её в обеих ветках.
-
-### L5. Локальный auth-режим: `LOCAL_JWT_SECRET` не даёт обещанной стабильности сессий
-
-Предупреждение обещает «stable local sessions» при заданном `LOCAL_JWT_SECRET`, но `TokenService.userId()` отвергает токен, если `jti` отсутствует в in-memory map (`Token revoked`), а map пуста после рестарта; refresh-токены тоже in-memory. Т.е. сессии инвалидируются рестартом в любом случае. Только локальный режим, поэтому Low.
-**Рекомендация:** либо убрать jti-проверку для не-отозванных токенов (хранить только blacklist отозванных), либо честно поправить текст предупреждения.
-
-### L6. Мелочи производительности и API-гигиена
-
-- `PaymentService.cleanupExpiredWebhooks`: select всех истёкших id + удаление по одному; достаточно одного `deleteWhere { processedAt less cutoff }`.
-- `CatalogService.updateProduct`: до 7 отдельных UPDATE по одной строке — можно собрать в один `update { }`.
-- Rate-limit префикс `/auth/pin` заодно троттлит `GET /auth/pin/devices` (лимит 10/мин на IP) — вероятно, непреднамеренно.
-- Ownership-нарушения (`ORDER_FORBIDDEN`, `ADDRESS_FORBIDDEN`, `PAYMENT_FORBIDDEN`) возвращают 403 и подтверждают существование чужого ресурса; ТЗ для заказов это допускает, но для адресов/платежей единообразнее отдавать 404 (UUID-перебор маловероятен — потому Low).
-
-### L7. Гигиена репозитория и Docker-сборки
-
-- `misc/` с файлами `0.jpg, 1.png, 2.png, 3.png` в корне — непонятные артефакты; перенести в `docs/images` или удалить.
-- `docker/backend/Dockerfile` не копирует `gradle.properties` → builder работает без `org.gradle.jvmargs=-Xmx4096M`, `configuration-cache` и `kotlin.code.style` (сборка может отличаться от локальной; на слабом CI-хосте возможен OOM Gradle-демона). Добавить `COPY gradle.properties .`.
-- CI не собирает Docker-образ — стоит добавить job `docker build -f docker/backend/Dockerfile .`, чтобы ловить расхождения контекста (как раз случай выше).
+### L7. Мелочи конфигурации
+- `AuthRateLimiter.kt:36-40`: при разборе `REDIS_URL` игнорируется имя пользователя (Redis 6 ACL `user:pass@host` работать не будет) и нет поддержки `rediss://`. Рекомендация: `JedisPool(cfg, URI.create(url))` — конструктор с URI разбирает всё сам.
+- Пароль truststore `changeit` захардкожен в `docker/backend/entrypoint.sh` и `docker-compose.yml` — приемлемо (там только публичные сертификаты), но стоит пометить комментарием, что это не секрет.
+- `TokenService` (локальный режим) хранит refresh-токены в памяти — уже задокументировано; для ДЗ достаточно.
+- Брендинг `KursovikKMP`/`com.example.kursovikkmp` вместо `ShopKMP`/`ru.shopkmp` — задокументировано, косметика.
 
 ---
 
-## Что сделано хорошо (стоит сохранить)
+## Что сделано хорошо (для баланса)
 
-- **Безопасность:** Argon2id для PIN и паролей, HMAC-webhook с timestamp+nonce и `MessageDigest.isEqual`, PIN-lockout с эскалацией (5 попыток → блокировка, 3 блокировки → удаление PIN), отзыв PIN с другого устройства, серверная генерация имён файлов аватаров + magic-bytes валидация + защита от path traversal, secrets через `:?err` в compose, отдельный низкопривилегированный клиент для token exchange, аудит-лог админ-действий в отдельный индекс OpenSearch.
-- **Целостность данных:** сортированный `FOR UPDATE` при списании остатков (анти-deadlock), идемпотентность `POST /orders` и `POST /cart/items` по `Idempotency-Key` с обработкой гонки через unique-index + savepoint, снапшот адреса и цен в заказе (продукт можно удалять без потери истории — `order_items.product_id` без FK, имя/цена скопированы), sequence для человекочитаемых номеров заказов, фоновая отмена просроченных заказов с возвратом остатков.
-- **Тесты и CI:** 63 теста, включая e2e-сценарии, SQL-инъекции в поиске, идемпотентность, webhook-подписи, ownership; Testcontainers для PostgreSQL; CI: build + tests + detekt.
-- **Клиент:** Keychain/EncryptedSharedPreferences для токенов (по ТЗ), миграция deviceId на UUID v4, чистая модульная структура core/feature с разделением data/domain/ui.
-- Отдельный плюс — сам файл `docs/api-deviations.md`: культура фиксации осознанных отклонений от контракта.
-
-## Приоритет исправлений
-
-1. **H1** — проверить запуск стека и починить TLS-доверие app→Keycloak (без этого не работает основной сценарий ТЗ).
-2. **M1, M2, M3** — быстрые точечные правки в auth/CORS/rate-limiter.
-3. **M4–M6** — согласованность бизнес-логики и документации.
-4. **Low** — по мере рефакторинга.
+- **Безопасность продумана глубоко для учебного проекта**: Argon2id для PIN, защита от перебора (lockout + rate limit + Redis), HMAC-подпись webhook с timestamp/nonce, защита от path traversal в uploads, ownership-проверки, секреты через `:?err`, аудит-лог админ-действий.
+- **Транзакционность заказа** — блокировки `forUpdate` в детерминированном порядке (анти-deadlock), savepoint + повтор по уникальному ключу идемпотентности, снапшоты цены и адреса, фоновая отмена просроченных заказов с возвратом стока.
+- **Честный лог отклонений** `docs/api-deviations.md` — редкая практика; ревью по нему делать легко.
+- **Клиент**: refresh под Mutex с cooldown, токены в EncryptedSharedPreferences/Keychain (ровно по ТЗ), единый `RemoteResult` c обработкой `attemptsLeft`/`lockedUntil`.
+- **CI**: build/test/detekt/postgres-integration/docker-build — полный набор для ДЗ.

@@ -3,6 +3,7 @@ package com.example.kursovikkmp.backend
 import java.math.BigDecimal
 import java.time.Instant
 import kotlin.math.ceil
+import org.slf4j.LoggerFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.coalesce
@@ -19,6 +20,7 @@ internal class SearchService(
     private val catalogService: CatalogService,
     private val openSearch: OpenSearchClient = OpenSearchClient(),
 ) {
+    private val logger = LoggerFactory.getLogger(SearchService::class.java)
     suspend fun searchProducts(
         q: String,
         categoryId: String?,
@@ -33,7 +35,7 @@ internal class SearchService(
             val raw = openSearch.search(normalized, 0, 200)
                 ?.mapNotNull { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
             if (raw.isNullOrEmpty()) {
-                System.err.println("WARN: OpenSearch returned no results for query '$normalized', falling back to PostgreSQL FTS")
+                logger.warn("OpenSearch returned no results for query '$normalized', falling back to PostgreSQL FTS")
                 null
             } else raw
         } else null

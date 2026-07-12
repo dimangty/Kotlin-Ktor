@@ -1,5 +1,6 @@
 package com.example.kursovikkmp.backend
 
+import org.slf4j.LoggerFactory
 import java.awt.Color
 import java.awt.Font
 import java.awt.GradientPaint
@@ -9,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO
 
 internal object MockImages {
+    private val logger = LoggerFactory.getLogger(MockImages::class.java)
     private val fallbackPng = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
         0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -26,7 +28,7 @@ internal object MockImages {
     fun productPng(name: String): ByteArray =
         cache.computeIfAbsent(name) {
             runCatching { generateProductPng(it) }.getOrElse { e ->
-                System.err.println("java.awt image generation failed, using fallback PNG: ${e.message}")
+                logger.warn("java.awt image generation failed, using fallback PNG: ${e.message}", e)
                 fallbackPng
             }
         }

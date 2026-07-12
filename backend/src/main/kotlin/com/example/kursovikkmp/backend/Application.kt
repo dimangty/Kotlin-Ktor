@@ -2,6 +2,8 @@ package com.example.kursovikkmp.backend
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import org.slf4j.LoggerFactory
+import org.slf4j.MDC
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -50,6 +52,8 @@ import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
 
+private val logger = LoggerFactory.getLogger("com.example.kursovikkmp.backend.Application")
+
 fun main() {
     System.setProperty("java.awt.headless", "true")
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
@@ -80,10 +84,11 @@ fun Application.module() {
     DatabaseFactory.init(appConfig)
     val keycloak = KeycloakAuthBackend.fromEnvironment()
     val sessions = TokenService()
+    val paymentGateway = MockPaymentGatewayClient()
     val userService = UserService(keycloak, appConfig, sessions)
     val catalogService = CatalogService()
-    val orderService = OrderService()
-    val paymentService = PaymentService(orderService)
+    val orderService = OrderService(paymentGateway)
+    val paymentService = PaymentService(orderService, paymentGateway)
     val cartService = CartService()
     val addressService = AddressService()
     val reviewService = ReviewService()
@@ -109,13 +114,13 @@ fun Application.module() {
                 catalogService.bulkIndexToOpenSearch()
             }
         }.onFailure {
-            System.err.println("WARN: OpenSearch initialization failed: ${it.message}")
+            logger.warn("OpenSearch initialization failed: ${it.message}", it)
         }
     }
     backgroundScope.launch {
         while (isActive) {
             runCatching { orderService.cancelExpiredOrders(orderExpiryMinutes, orderAuthorizedExpiryMinutes) }
-                .onFailure { System.err.println("Expired order cleanup failed: ${it.message}") }
+                .onFailure { logger.error("Expired order cleanup failed: ${it.message}", it) }
             delay(AppConstants.ORDER_EXPIRY_INTERVAL_MS)
         }
     }
@@ -123,7 +128,7 @@ fun Application.module() {
     backgroundScope.launch {
         while (isActive) {
             runCatching { paymentService.cleanupExpiredWebhooks(AppConstants.WEBHOOK_TTL_SECONDS) }
-                .onFailure { System.err.println("Webhook cleanup failed: ${it.message}") }
+                .onFailure { logger.error("Webhook cleanup failed: ${it.message}", it) }
             delay(AppConstants.WEBHOOK_CLEANUP_INTERVAL_MS)
         }
     }
@@ -131,7 +136,7 @@ fun Application.module() {
     backgroundScope.launch {
         while (isActive) {
             runCatching { orderService.cleanupExpiredIdempotencyKeys(AppConstants.IDEMPOTENCY_TTL_SECONDS) }
-                .onFailure { System.err.println("Idempotency key cleanup failed: ${it.message}") }
+                .onFailure { logger.error("Idempotency key cleanup failed: ${it.message}", it) }
             delay(AppConstants.IDEMPOTENCY_CLEANUP_INTERVAL_MS)
         }
     }
@@ -148,9 +153,9 @@ fun Application.module() {
             ?: System.getProperty("allowed.origins")?.takeIf { it.isNotBlank() }
         if (corsAllowAll) {
             if (appEnv != "local" && appEnv != "test") {
-                System.err.println("ERROR: CORS_ALLOW_ALL=true is only permitted when APP_ENV=local|test (current: '$appEnv'). Refusing to enable anyHost().")
+                logger.error("CORS_ALLOW_ALL=true is only permitted when APP_ENV=local|test (current: '$appEnv'). Refusing to enable anyHost().")
             } else {
-                System.err.println("WARNING: CORS anyHost() enabled (APP_ENV=$appEnv). Not for production use.")
+                logger.warn("CORS anyHost() enabled (APP_ENV=$appEnv). Not for production use.")
                 anyHost()
             }
         }
@@ -223,6 +228,7 @@ fun Application.module() {
         val startedAt = System.currentTimeMillis()
         val traceId = uuid()
         call.attributes.put(TraceIdKey, traceId)
+        MDC.put("traceId", traceId)
         try {
             proceed()
         } finally {
@@ -234,6 +240,7 @@ fun Application.module() {
                 userAgent = call.request.headers[HttpHeaders.UserAgent],
                 traceId = traceId,
             )
+            MDC.remove("traceId")
         }
     }
 
@@ -299,20 +306,8 @@ fun Application.module() {
                             call.respond(HttpStatusCode.Unauthorized)
                             return@get
                         }
-                    val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
-                    val pathUserId = requestPath.substringBefore('/')
                     val isAdmin = "admin" in extractRolesFromJWTPrincipal(principal)
-                    if (pathUserId != userId && !isAdmin) {
-                        call.respond(HttpStatusCode.Forbidden)
-                        return@get
-                    }
-                    val uploadsRoot = Path.of(System.getenv("UPLOADS_DIR") ?: "uploads").toAbsolutePath().normalize()
-                    val file = uploadsRoot.resolve("users/$requestPath").toAbsolutePath().normalize()
-                    if (!file.startsWith(uploadsRoot) || !Files.exists(file) || !Files.isRegularFile(file)) {
-                        call.respond(HttpStatusCode.NotFound)
-                        return@get
-                    }
-                    call.respondFile(file.toFile())
+                    serveUserUpload(call, userId, isAdmin)
                 }
             }
         } else {
@@ -329,19 +324,7 @@ fun Application.module() {
                         call.respond(HttpStatusCode.Unauthorized)
                         return@get
                     }
-                val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
-                val pathUserId = requestPath.substringBefore('/')
-                if (pathUserId != user.id && !user.isAdmin) {
-                    call.respond(HttpStatusCode.Forbidden)
-                    return@get
-                }
-                val uploadsRoot = Path.of(System.getenv("UPLOADS_DIR") ?: "uploads").toAbsolutePath().normalize()
-                val file = uploadsRoot.resolve("users/$requestPath").toAbsolutePath().normalize()
-                if (!file.startsWith(uploadsRoot) || !Files.exists(file) || !Files.isRegularFile(file)) {
-                    call.respond(HttpStatusCode.NotFound)
-                    return@get
-                }
-                call.respondFile(file.toFile())
+                serveUserUpload(call, user.id, user.isAdmin)
             }
         }
         get("/swagger") {
@@ -421,3 +404,19 @@ internal fun uuid(): String = UUID.randomUUID().toString()
 internal fun now(): String = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
 
 internal fun nowInstant(): Instant = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+
+private suspend fun serveUserUpload(call: ApplicationCall, userId: String, isAdmin: Boolean) {
+    val requestPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
+    val pathUserId = requestPath.substringBefore('/')
+    if (pathUserId != userId && !isAdmin) {
+        call.respond(HttpStatusCode.Forbidden)
+        return
+    }
+    val uploadsRoot = Path.of(System.getenv("UPLOADS_DIR") ?: "uploads").toAbsolutePath().normalize()
+    val file = uploadsRoot.resolve("users/$requestPath").toAbsolutePath().normalize()
+    if (!file.startsWith(uploadsRoot) || !Files.exists(file) || !Files.isRegularFile(file)) {
+        call.respond(HttpStatusCode.NotFound)
+        return
+    }
+    call.respondFile(file.toFile())
+}

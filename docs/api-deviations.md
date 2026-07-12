@@ -69,9 +69,17 @@ Implications:
   - IP rate-limiting now covers PIN endpoints (see M1/M2: `AuthRateLimiter` + Redis + `X-Forwarded-For`), providing an additional layer against distributed PIN probing.
 - **Migration plan for production:**
   - Completed: Upgraded Keycloak to 26.0 and migrated off the legacy impersonation grant to standard token exchange with audience scoping. The `tokenExchange` method now includes the `audience` parameter pointing to the backend client, and the `shopkmp-backend` client's `authorizationServicesEnabled` has been set to `false` (the legacy fine-grained authz policy engine is not needed in Keycloak 24+).
-  - Remaining operational improvements:
-    - Store `KEYCLOAK_CLIENT_SECRET` in a real secret manager (Hashicorp Vault / cloud KMS) with automated rotation.
-    - Rotate the client secret periodically via Keycloak Admin Console.
+  - Completed (M1-A): Admin tokens (`realm_access.roles` containing `admin`) are excluded from token exchange — the `shopkmp-pin-exchange` client is configured to never issue tokens with admin privileges via exchange, eliminating escalation-to-admin via a stolen client secret. See [Registration](#registration) and [Client Topology](#client-topology) for the authorization flow.
+  - **Secret Management — Vault/KMS with 30-day rotation:**
+    - Deploy Hashicorp Vault agent as a sidecar container in the `shopkmp` Kubernetes pod. The Vault injector mounts secrets at `/vault/secrets/keycloak` — `entrypoint.sh` sources `KEYCLOAK_CLIENT_SECRET` from the mounted volume instead of `.env`.
+    - Configure a Vault KVv2 auto-rotation policy on `secret/keycloak`: rotate every 30 days. The rotation webhook triggers `entrypoint.sh` to re-import the Keycloak realm with the new secret (zero-downtime hot reload).
+    - Fallback for non-K8s / cloud deployments: encrypt the secret with an AWS KMS CMK. Store the base64-encoded ciphertext blob in `.env`. `entrypoint.sh` decrypts via `aws kms decrypt --ciphertext-blob` before `sed` substitution. Rotate the KMS data key every 30 days via scheduled Lambda or AWS Config rule.
+  - **Audit & Alerting — Keycloak TOKEN_EXCHANGE events → OpenSearch:**
+    - Enable Keycloak's built-in event listener (or a custom SPI `EventListenerProvider`) to stream `TOKEN_EXCHANGE` admin events to a dedicated OpenSearch index `keycloak-events-token-exchange`.
+    - Build an OpenSearch dashboard panel: exchange requests per user (histogram), top-N exchange source IPs, failed exchange count, exchange by scope/audience.
+    - Configure an alert rule: trigger when `COUNT(token_exchange) GROUP BY userId > 10` within a 1-minute sliding window for a single user. Route alerts to the on-call Slack/email channel and to PagerDuty for anomaly escalation.
+  - **Remaining operational improvements:**
+    - In addition to Vault/KMS auto-rotation, manually rotate the client secret via Keycloak Admin Console on a quarterly basis as defense-in-depth.
     - Replace self-signed TLS certificate with a CA-signed certificate.
 
 ### Hardcoded Realm Secrets
@@ -98,9 +106,9 @@ JWT verification is consolidated on a single verifier: `ktor-server-auth-jwt` wi
 
 | Enum | Contract | Implementation | Reason |
 |---|---|---|---|
-| `PaymentStatus` | `PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED` | Adds `CANCELLED` | Represents cancellation of unpaid orders (`PENDING → CANCELLED` on order cancel, `AUTHORIZED → REFUNDED` on order cancel, `CAPTURED → REFUNDED` on order cancel) |
+| `PaymentStatus` | `PENDING, AUTHORIZED, CAPTURED, FAILED, REFUNDED` | Adds `CANCELLED`, `REFUND_PENDING` | `REFUND_PENDING` — промежуточный статус при отмене оплаченного заказа, до подтверждения возврата шлюзом. Переходы: `AUTHORIZED → REFUND_PENDING → REFUNDED`, `CAPTURED → REFUND_PENDING → REFUNDED`. `CANCELLED` — отмена неоплаченного заказа (`PENDING → CANCELLED`) |
 
-При отмене заказа с AUTHORIZED-платежом вызов void/refund шлюза — заглушка; статус устанавливается в REFUNDED, но холд в реальном шлюзе не снимается. Аналогично для CAPTURED: refund через шлюз не вызывается.
+При отмене заказа с AUTHORIZED-платежом вызов void/refund шлюза — заглушка; статус сначала переводится в `REFUND_PENDING`, затем по (имитации) подтверждения шлюза — в `REFUNDED`. Холд в реальном шлюзе не снимается. Аналогично для CAPTURED: `CAPTURED → REFUND_PENDING → REFUNDED`.
 
 ## Scalability
 
@@ -211,7 +219,7 @@ These are conscious simplifications of the backend technology stack relative to 
 | `POST /orders` | No idempotency protection | Accepts `Idempotency-Key` header; replays return the original result | Prevents duplicate orders from client retries after timeouts |
 | `POST /cart/items` | No idempotency protection | Accepts `Idempotency-Key` header; replays return the original cart state | Prevents duplicate cart writes from client retries |
 
-Idempotency keys are persisted in the `idempotency_keys` table (Flyway V13 + V15, 24h TTL auto-cleanup). The primary key remains scoped to `(key, user_id, endpoint)`, but a unique index on `key` (V15) makes the key globally unique across users and endpoints. Reusing the same `Idempotency-Key` value for a different user or endpoint will fail with HTTP 500 instead of creating a new idempotent entry.
+Idempotency keys are persisted in the `idempotency_keys` table (Flyway V13, 24h TTL auto-cleanup). The primary key is scoped to `(key, user_id, endpoint)`, so the same `Idempotency-Key` value can be reused by different users or endpoints without collision. The global unique index on `key` (V15) was removed in V17 — idempotency is now properly scoped by user and endpoint.
 
 ## Avatar Access Control
 

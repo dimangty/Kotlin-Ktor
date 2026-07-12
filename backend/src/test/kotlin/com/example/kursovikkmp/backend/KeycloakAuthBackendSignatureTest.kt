@@ -69,8 +69,6 @@ class KeycloakAuthBackendSignatureTest {
             clientSecret = "secret",
             exchangeClientId = null,
             exchangeClientSecret = null,
-            adminUser = null,
-            adminPassword = null,
             rsaKeyProviderOverride = rsaKeyProvider(keyId, legitKeys.public),
         )
 
@@ -99,8 +97,6 @@ class KeycloakAuthBackendSignatureTest {
             clientSecret = "secret",
             exchangeClientId = null,
             exchangeClientSecret = null,
-            adminUser = null,
-            adminPassword = null,
             rsaKeyProviderOverride = rsaKeyProvider(keyId, keys.public),
         )
 

@@ -5,6 +5,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import com.auth0.jwk.JwkProvider
 import com.auth0.jwk.JwkProviderBuilder
+import org.slf4j.LoggerFactory
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import com.auth0.jwk.JwkException
@@ -33,6 +34,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 internal class TokenService {
+    private val logger = LoggerFactory.getLogger(TokenService::class.java)
     private val revokedJtis = java.util.concurrent.ConcurrentHashMap<String, Instant>()
     private val userJtis = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap.KeySetView<String, Boolean>>()
     private val refreshTokens = java.util.concurrent.ConcurrentHashMap<String, TokenRecord>()
@@ -52,7 +54,7 @@ internal class TokenService {
                         "Set LOCAL_JWT_SECRET for stable local sessions."
                 )
             }
-            System.err.println("WARNING: LOCAL_JWT_SECRET is not set; using random secret. Tokens survive restart only if LOCAL_JWT_SECRET is set. Set LOCAL_JWT_SECRET for stable local sessions.")
+            logger.warn("LOCAL_JWT_SECRET is not set; using random secret. Tokens survive restart only if LOCAL_JWT_SECRET is set. Set LOCAL_JWT_SECRET for stable local sessions.")
         }
         val cleanupInterval = accessTtlSeconds * 1000
         val timer = java.util.Timer("TokenService-cleanup", true)
@@ -64,7 +66,7 @@ internal class TokenService {
                         revokedJtis.entries.removeIf { it.value.isBefore(now) }
                         refreshTokens.entries.removeIf { it.value.expiresAt.isBefore(now) }
                     }.onFailure { error ->
-                        System.err.println("TokenService cleanup failed: ${error.message}")
+                        logger.error("TokenService cleanup failed: ${error.message}", error)
                     }
                 }
             },
@@ -161,9 +163,8 @@ internal class KeycloakAuthBackend private constructor(
     private val clientSecret: String?,
     private val exchangeClientId: String?,
     private val exchangeClientSecret: String?,
-    private val adminUser: String?,
-    private val adminPassword: String?,
 ) {
+    private val logger = LoggerFactory.getLogger(KeycloakAuthBackend::class.java)
     internal val issuer = "$baseUrl/realms/$realm"
     private var jwkProvider: JwkProvider = JwkProviderBuilder(
         java.net.URI.create("$issuer/protocol/openid-connect/certs").toURL()
@@ -188,10 +189,8 @@ internal class KeycloakAuthBackend private constructor(
         clientSecret: String?,
         exchangeClientId: String?,
         exchangeClientSecret: String?,
-        adminUser: String?,
-        adminPassword: String?,
         rsaKeyProviderOverride: RSAKeyProvider,
-    ) : this(baseUrl, realm, clientId, clientSecret, exchangeClientId, exchangeClientSecret, adminUser, adminPassword) {
+    ) : this(baseUrl, realm, clientId, clientSecret, exchangeClientId, exchangeClientSecret) {
         this.rsaKeyProvider = rsaKeyProviderOverride
     }
     private val httpClient = java.net.http.HttpClient.newHttpClient()
@@ -245,6 +244,18 @@ internal class KeycloakAuthBackend private constructor(
     }
 
     suspend fun tokenExchange(userId: String): TokenResponse {
+        try {
+            val adminToken = adminAccessToken()
+            val rolesResponse = httpGet("$baseUrl/admin/realms/$realm/users/$userId/role-mappings/realm", adminToken)
+            val roles = kcJson.parseToJsonElement(rolesResponse).jsonArray
+            if (roles.any { it.jsonObject["name"]?.jsonPrimitive?.content == "admin" }) {
+                throw ApiException(HttpStatusCode.Forbidden, "TOKEN_EXCHANGE_FORBIDDEN", "Token exchange is not allowed for admin users")
+            }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Could not verify admin role for user=$userId during token exchange: ${e.message}", e)
+        }
         val exchangeId = exchangeClientId ?: clientId
         val exchangeSecret = exchangeClientSecret ?: clientSecret
         val params = mutableMapOf(
@@ -259,6 +270,20 @@ internal class KeycloakAuthBackend private constructor(
         }
         val payload = tokenRequest(params)
         return payload.toResponse(userId)
+    }
+
+    private suspend fun httpGet(url: String, bearerToken: String): String = withContext(Dispatchers.IO) {
+        val response = httpClient.send(
+            HttpRequest.newBuilder(URI.create(url))
+                .header(HttpHeaders.Authorization, "Bearer $bearerToken")
+                .GET()
+                .build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+        if (response.statusCode() != 200) {
+            throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_ERROR", "Admin API call failed: ${response.body()}")
+        }
+        response.body()
     }
 
     suspend fun userId(accessToken: String): String {
@@ -341,7 +366,7 @@ internal class KeycloakAuthBackend private constructor(
                 HttpResponse.BodyHandlers.ofString(),
             )
         }.onFailure { e ->
-            System.err.println("WARN: Failed to logout all Keycloak sessions for user=$userId: ${e.message}")
+            logger.warn("Failed to logout all Keycloak sessions for user=$userId: ${e.message}", e)
         }
     }
 
@@ -412,7 +437,7 @@ internal class KeycloakAuthBackend private constructor(
             }.getOrDefault(userId)
         }
         if (realUserId != userId) {
-            System.err.println("WARNING: Keycloak returned id=$realUserId instead of requested id=$userId")
+            logger.warn("Keycloak returned id=$realUserId instead of requested id=$userId")
         }
         return realUserId
     }
@@ -428,14 +453,14 @@ internal class KeycloakAuthBackend private constructor(
                 HttpResponse.BodyHandlers.ofString(),
             )
             if (resp.statusCode() != 200) {
-                System.err.println("WARN: Failed to query Keycloak user enabled status for user=$email, status=${resp.statusCode()}")
+                logger.warn("Failed to query Keycloak user enabled status for user=$email, status=${resp.statusCode()}")
                 return null
             }
             val arr = kcJson.parseToJsonElement(resp.body()).jsonArray
             if (arr.isEmpty()) null
             else arr.first().jsonObject["enabled"]?.jsonPrimitive?.content?.toBooleanStrictOrNull()
         }.onFailure { e ->
-            System.err.println("WARN: Failed to query Keycloak user enabled status for user=$username: ${e.message}")
+            logger.warn("Failed to query Keycloak user enabled status for user=$username: ${e.message}", e)
         }.getOrNull()
     }
 
@@ -450,20 +475,18 @@ internal class KeycloakAuthBackend private constructor(
                 HttpResponse.BodyHandlers.ofString(),
             )
         }.onFailure { e ->
-            System.err.println("WARN: Failed to delete Keycloak user id=$userId: ${e.message}")
+            logger.warn("Failed to delete Keycloak user id=$userId: ${e.message}", e)
         }
     }
 
     private suspend fun adminAccessToken(): String {
-        val user = adminUser ?: throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_NOT_CONFIGURED", "KEYCLOAK_ADMIN is required")
-        val password = adminPassword ?: throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_NOT_CONFIGURED", "KEYCLOAK_ADMIN_PASSWORD is required")
+        val secret = clientSecret ?: throw ApiException(HttpStatusCode.BadGateway, "KEYCLOAK_NOT_CONFIGURED", "KEYCLOAK_CLIENT_SECRET is required")
         val response = postForm(
-            "$baseUrl/realms/master/protocol/openid-connect/token",
+            "$issuer/protocol/openid-connect/token",
             mapOf(
-                "grant_type" to "password",
-                "client_id" to "admin-cli",
-                "username" to user,
-                "password" to password,
+                "grant_type" to "client_credentials",
+                "client_id" to clientId,
+                "client_secret" to secret,
             ),
         )
         return kcJson.parseToJsonElement(response).jsonObject["access_token"]?.jsonPrimitive?.content
@@ -556,8 +579,6 @@ internal class KeycloakAuthBackend private constructor(
                 clientSecret = System.getenv("KEYCLOAK_CLIENT_SECRET")?.takeIf { it.isNotBlank() },
                 exchangeClientId = System.getenv("KEYCLOAK_PIN_EXCHANGE_CLIENT_ID")?.takeIf { it.isNotBlank() },
                 exchangeClientSecret = System.getenv("KEYCLOAK_PIN_EXCHANGE_SECRET")?.takeIf { it.isNotBlank() },
-                adminUser = System.getenv("KEYCLOAK_ADMIN"),
-                adminPassword = System.getenv("KEYCLOAK_ADMIN_PASSWORD"),
             )
         }
     }

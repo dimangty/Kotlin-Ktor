@@ -2,13 +2,16 @@ package com.example.kursovikkmp.backend
 
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.uri
+import org.slf4j.LoggerFactory
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import org.apache.commons.pool2.impl.GenericObjectPoolConfig
+import redis.clients.jedis.Jedis
 import redis.clients.jedis.JedisPool
-import redis.clients.jedis.JedisPoolConfig
-import redis.clients.jedis.Protocol
+import java.net.URI
 
 internal class AuthRateLimiter {
+    private val logger = LoggerFactory.getLogger(AuthRateLimiter::class.java)
     private data class Window(val hits: Int, val resetAt: Long)
 
     private val buckets = ConcurrentHashMap<String, Window>()
@@ -32,16 +35,14 @@ internal class AuthRateLimiter {
 
     private val redisPool: JedisPool? = runCatching {
         val url = redisUrl ?: return@runCatching null
-        val uri = java.net.URI.create(url)
-        val cfg = JedisPoolConfig().apply { maxTotal = 16; maxIdle = 8; minIdle = 2 }
-        if (uri.host != null) {
-            JedisPool(cfg, uri.host, uri.port.coerceAtLeast(1), Protocol.DEFAULT_TIMEOUT, uri.userInfo?.takeIf { it.contains(":") }?.substringAfter(":"))
-        } else null
+        val cfg = GenericObjectPoolConfig<Jedis>()
+        cfg.maxTotal = 50
+        JedisPool(cfg, URI.create(url))
     }.getOrNull()
 
     init {
         if (redisPool == null) {
-            System.err.println("WARNING: REDIS_URL is not set; AuthRateLimiter falls back to in-memory per-instance buckets. Rate limits are NOT enforced across replicas. Set REDIS_URL for distributed rate limiting.")
+            logger.warn("REDIS_URL is not set; AuthRateLimiter falls back to in-memory per-instance buckets. Rate limits are NOT enforced across replicas. Set REDIS_URL for distributed rate limiting.")
         }
         Thread({
             while (true) {
@@ -138,7 +139,7 @@ internal class AuthRateLimiter {
                 (jedis.eval(script, 1, "rl:$key", windowSeconds.toString(), limit.toString()) as Long) == 1L
             }
         }.onFailure { e ->
-            System.err.println("WARN: Redis rate-limit check failed for key=$key, falling back to in-memory: ${e.message}")
+            logger.warn("Redis rate-limit check failed for key=$key, falling back to in-memory: ${e.message}", e)
         }.getOrElse {
             inMemoryAllow(key, limit)
         }

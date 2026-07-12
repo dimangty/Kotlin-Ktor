@@ -52,6 +52,7 @@ dependencies {
     implementation(libs.java.jwt)
     implementation(libs.jedis)
     implementation(libs.logback.classic)
+    implementation(libs.logstash.logback.encoder)
     // H2 для fallback при локальном запуске без PostgreSQL
     implementation("com.h2database:h2:2.3.232")
 

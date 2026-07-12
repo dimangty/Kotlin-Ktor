@@ -19,9 +19,8 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-// M1: если внутри createOrder вылетает 23505 по другому constraint (а не
-// idempotency-key), fallback на cached ответ должен быть недоступен, и сервер
-// должен вернуть 500, а не молчаливый старый заказ.
+// M4: Idempotency-Key скоупирован по (key, user_id, endpoint); один и тот же
+// ключ от разных пользователей не вызывает коллизию — оба запроса успешны (201).
 class OrderServiceTest {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -38,13 +37,13 @@ class OrderServiceTest {
     }
 
     @Test
-    fun orderIdempotencyKeyConflictWithOtherUserReturns500() = testApplication {
+    fun orderIdempotencyKeyConflictWithOtherUserReturns201() = testApplication {
         application { module() }
-        val idempotencyKey = "M1-conflict-key"
+        val idempotencyKey = "M4-conflict-key"
         val productId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
 
         // User A: успешный заказ, который записывает idempotency-ключ в БД
-        val tokenA = registerUserAndGetToken(client, "order-m1-a@example.com")
+        val tokenA = registerUserAndGetToken(client, "order-m4-a@example.com")
         val addressA = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tverskaya","house":"1","apartment":"1"}""", tokenA)
         val addressIdA = addressA.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
         assertEquals(HttpStatusCode.Created, addressA.status)
@@ -54,18 +53,16 @@ class OrderServiceTest {
         assertEquals(HttpStatusCode.Created, orderA.status)
 
         // User B: тот же idempotency-ключ, но другой пользователь.
-        // Первый cache-miss по userId пропускает, создание заказа проходит,
-        // но insert в idempotency_keys ломается на 23505 (уникальный ключ).
-        // Cache-miss повторно, поэтому не должен вернуться чужой заказ —
-        // должен вернуться 500.
-        val tokenB = registerUserAndGetToken(client, "order-m1-b@example.com")
+        // Idempotency-Key скоупирован по (key, user_id, endpoint), поэтому
+        // коллизия между пользователями не вызывает 500 — заказ создаётся успешно.
+        val tokenB = registerUserAndGetToken(client, "order-m4-b@example.com")
         val addressB = client.postJson("/api/v1/addresses", """{"city":"Moscow","street":"Tverskaya","house":"1","apartment":"2"}""", tokenB)
         val addressIdB = addressB.bodyJson().jsonObject["id"]?.jsonPrimitive?.content
         assertEquals(HttpStatusCode.Created, addressB.status)
         require(addressIdB != null)
         client.postJson("/api/v1/cart/items", """{"productId":"$productId","quantity":1}""", tokenB)
         val orderB = client.postJson("/api/v1/orders", """{"deliveryAddressId":"$addressIdB","paymentMethod":"ON_DELIVERY"}""", tokenB, idempotencyKey)
-        assertEquals(HttpStatusCode.InternalServerError, orderB.status)
+        assertEquals(HttpStatusCode.Created, orderB.status)
     }
 
     private suspend fun registerUserAndGetToken(client: HttpClient, email: String): String {
